@@ -14,6 +14,8 @@
     "dist:mac": "electron-builder --mac",
     "dist:mac:manual": "node scripts/package-mac.js",
     "dist:win": "electron-builder --win",
+    "dist:win:x64": "electron-builder --win --x64 --config.directories.output=release/x64",
+    "dist:win:arm64": "electron-builder --win --arm64 --config.directories.output=release/arm64",
     "dist:linux": "electron-builder --linux"
   },
   "devDependencies": {
@@ -51,6 +53,7 @@
     },
     "win": {
       "icon": "build/icon.ico",
+      "artifactName": "${productName}-Setup-${version}-${arch}.${ext}",
       "target": [
         {
           "target": "nsis",

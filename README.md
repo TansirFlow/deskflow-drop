@@ -70,7 +70,16 @@ npm run icon
 npm run dist:win
 ```
 
-产物在 `release/`，包含 x64 与 ARM64 版本的 NSIS 安装程序。当前配置没有代码签名证书，首次运行可能出现 Windows SmartScreen 提示。
+产物在 `release/`，包含 x64 与 ARM64 版本的 NSIS 安装程序，文件名分别带 `-x64` 和 `-arm64`，不会互相覆盖。当前配置没有代码签名证书，首次运行可能出现 Windows SmartScreen 提示。
+
+也可以把两种架构构建到独立目录，避免更新元数据等文件互相覆盖：
+
+```bash
+npm run dist:win:x64
+npm run dist:win:arm64
+```
+
+产物分别位于 `release/x64/` 和 `release/arm64/`。
 
 ### Linux
 
