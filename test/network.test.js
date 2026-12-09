@@ -40,10 +40,20 @@ function prepareConfig(config) {
 
 function fakeStore(root, name) {
   const config = prepareConfig(fakeConfig(root, name));
+  delete config.publicInfo;
   return {
     config,
     update(patch) { Object.assign(config, patch); return config; },
-    get publicInfo() { return config.publicInfo; }
+    get publicInfo() {
+      return {
+        app: 'deskflow-drop',
+        protocol: 1,
+        peerId: config.peerId,
+        name: config.name,
+        platform: config.platform,
+        httpPort: config.httpPort
+      };
+    }
   };
 }
 
