@@ -38,6 +38,15 @@ function prepareConfig(config) {
   return config;
 }
 
+function fakeStore(root, name) {
+  const config = prepareConfig(fakeConfig(root, name));
+  return {
+    config,
+    update(patch) { Object.assign(config, patch); return config; },
+    get publicInfo() { return config.publicInfo; }
+  };
+}
+
 async function makeRoot(t) {
   const root = path.join(__dirname, '..', '.test-tmp', `network-${process.pid}-${crypto.randomUUID()}`);
   await fs.mkdir(root, { recursive: true });
@@ -54,18 +63,20 @@ let networkB;
 
 test('two peers verify a pairing code and transfer Unicode files with deduplication', async (t) => {
   const root = await makeRoot(t);
-  const configA = prepareConfig(fakeConfig(root, 'mac'));
-  const configB = prepareConfig(fakeConfig(root, 'windows'));
+  const storeA = fakeStore(root, 'mac');
+  const storeB = fakeStore(root, 'windows');
+  const configA = storeA.config;
+  const configB = storeB.config;
   await fs.mkdir(configA.receiveDir, { recursive: true });
   await fs.mkdir(configB.receiveDir, { recursive: true });
-  networkA = new NetworkService(configA, { httpPort: 0, udpPort: 0, advertise: false });
-  networkB = new NetworkService(configB, { httpPort: 0, udpPort: 0, advertise: false });
+  networkA = new NetworkService(storeA, { httpPort: 0, udpPort: 0, advertise: false });
+  networkB = new NetworkService(storeB, { httpPort: 0, udpPort: 0, advertise: false });
   await Promise.all([networkA.start(), networkB.start()]);
 
   const peerB = { host: '127.0.0.1', port: networkB.info.httpPort };
   await assert.rejects(() => networkA.connect(peerB, '00000000000000000000'), /配对码不正确/);
   await networkA.connect(peerB, configB.pairingCode);
-  assert.equal(networkA.config.pairing.peerId, configB.peerId);
+  assert.equal(storeA.config.pairing.peerId, configB.peerId);
 
   const source = path.join(root, '季度报告 + café.bin');
   const contents = crypto.randomBytes(1024 * 1024 + 137);

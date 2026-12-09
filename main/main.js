@@ -201,7 +201,7 @@ app.on('ready', async () => {
     return;
   }
   store = new ConfigStore(DATA_DIR);
-  network = new NetworkService(store.config);
+  network = new NetworkService(store);
   network.on('listening', pushState);
   network.on('peers', pushState);
   network.on('connecting', () => { connecting = true; pushState(); });

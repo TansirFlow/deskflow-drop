@@ -58,11 +58,12 @@ function readResponse(response) {
 }
 
 class NetworkService extends EventEmitter {
-  constructor(config, options = {}) {
+  constructor(configSource, options = {}) {
     super();
-    this.config = config;
-    this.httpPort = options.httpPort ?? config.httpPort;
-    this.udpPort = options.udpPort ?? config.udpPort;
+    this.store = configSource?.config && typeof configSource.update === 'function' ? configSource : null;
+    this.config = this.store ? this.store.config : configSource;
+    this.httpPort = options.httpPort ?? this.config.httpPort;
+    this.udpPort = options.udpPort ?? this.config.udpPort;
     this.advertise = options.advertise ?? true;
     this.server = null;
     this.udp = null;
@@ -197,7 +198,10 @@ class NetworkService extends EventEmitter {
         host: target.host,
         port: target.port
       };
-      this.config.update({ pairing: { ...connected, code } });
+      const savedPairing = { pairing: { ...connected, code } };
+      if (this.store) this.store.update(savedPairing);
+      else if (typeof this.config.update === 'function') this.config.update(savedPairing);
+      else this.config.pairing = savedPairing.pairing;
       this.emit('connected', connected);
       return connected;
     } catch (error) {
