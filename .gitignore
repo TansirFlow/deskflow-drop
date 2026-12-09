@@ -1,0 +1,11 @@
+node_modules/
+release/
+.test-tmp/
+.runtime/
+.npm-cache/
+.electron-cache/
+.builder-cache/
+.artifacts/
+*.log
+.DS_Store
+DeskFlow-Drop-source.zip

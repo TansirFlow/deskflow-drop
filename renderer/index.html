@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'">
+  <title>DeskFlow Drop</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="titlebar">
+      <div class="brand" aria-label="DeskFlow Drop">
+        <svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true">
+          <rect x="2" y="6" width="12" height="20" rx="2"></rect>
+          <rect x="18" y="6" width="12" height="20" rx="2"></rect>
+          <path d="M14 13h4m-4 6h4"></path>
+        </svg>
+        <span>DeskFlow <strong>Drop</strong></span>
+      </div>
+      <div class="titlebar-caption">局域网文件投递</div>
+      <div class="titlebar-actions">
+        <button class="connection-button" id="connectionButton" type="button">
+          <span class="status-dot"></span>
+          <span id="connectionButtonText">连接设备</span>
+        </button>
+        <button class="window-button" id="minimizeButton" type="button" aria-label="最小化">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"></path></svg>
+        </button>
+        <button class="window-button" id="closeButton" type="button" aria-label="关闭">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"></path></svg>
+        </button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <section class="workspace" aria-labelledby="pageTitle">
+        <div class="intro">
+          <div>
+            <p class="intro-label">Windows ↔ macOS</p>
+            <h1 id="pageTitle">文件，送到另一边。</h1>
+          </div>
+          <p class="intro-copy">不用网盘，不用聊天软件。<br>拖进来，就直接传过去。</p>
+        </div>
+
+        <div class="dropzone" id="dropzone" role="button" tabindex="0" aria-label="拖入文件发送，或点击选择文件">
+          <div class="drop-surface local-surface">
+            <div class="computer-illustration" aria-hidden="true">
+              <svg viewBox="0 0 120 92">
+                <rect x="12" y="8" width="96" height="62" rx="5"></rect>
+                <path d="M8 77h104M60 70v7"></path>
+                <path class="screen-line" d="M29 28h38M29 40h58M29 52h24"></path>
+              </svg>
+            </div>
+            <div class="surface-copy">
+              <span class="surface-name" id="localName">这台电脑</span>
+              <strong>把文件拖到这里</strong>
+              <span class="surface-hint">可一次拖入多个文件</span>
+            </div>
+          </div>
+
+          <div class="transfer-seam" aria-hidden="true">
+            <span class="seam-line"></span>
+            <span class="seam-door left-door"></span>
+            <span class="seam-door right-door"></span>
+            <span class="seam-arrow">
+              <svg viewBox="0 0 32 32"><path d="M5 16h21m-7-7 7 7-7 7"></path></svg>
+            </span>
+            <span class="seam-spark spark-one"></span>
+            <span class="seam-spark spark-two"></span>
+          </div>
+
+          <div class="drop-surface remote-surface">
+            <div class="computer-illustration" aria-hidden="true">
+              <svg viewBox="0 0 120 92">
+                <rect x="12" y="8" width="96" height="62" rx="5"></rect>
+                <path d="M8 77h104M60 70v7"></path>
+                <path class="screen-line" d="M29 28h58M29 40h38M29 52h48"></path>
+              </svg>
+            </div>
+            <div class="surface-copy">
+              <span class="surface-name" id="remoteName">等待连接</span>
+              <strong id="remoteAction">先连接另一台电脑</strong>
+              <span class="surface-hint" id="remoteHint">设备会在局域网内自动出现</span>
+            </div>
+          </div>
+
+          <div class="drag-overlay" aria-hidden="true">
+            <span class="drop-symbol">
+              <svg viewBox="0 0 48 48"><path d="M24 7v25m-9-9 9 9 9-9M9 34v6h30v-6"></path></svg>
+            </span>
+            <strong>松开，立即发送</strong>
+            <span id="dragTarget">发送到另一台电脑</span>
+          </div>
+        </div>
+
+        <div class="drop-meta">
+          <div class="save-location">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6.5A2.5 2.5 0 0 1 5.5 4h3l2 2h4A2.5 2.5 0 0 1 17 8.5v6A2.5 2.5 0 0 1 14.5 17h-9A2.5 2.5 0 0 1 3 14.5z"></path></svg>
+            <span>接收位置</span>
+            <strong id="receivePath">正在读取…</strong>
+            <button id="changeFolderButton" type="button">更改</button>
+          </div>
+          <button class="text-button" id="chooseFilesButton" type="button">或选择文件</button>
+        </div>
+      </section>
+
+      <section class="transfers" aria-labelledby="transfersTitle">
+        <div class="section-heading">
+          <h2 id="transfersTitle">传输记录</h2>
+          <span id="transferCount">还没有文件</span>
+        </div>
+        <div class="transfer-list" id="transferList" aria-live="polite"></div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span><i class="privacy-dot"></i>文件只在两台电脑之间直传，不经过云端</span>
+      <button id="helpButton" type="button">使用帮助</button>
+    </footer>
+  </div>
+
+  <dialog class="modal connection-modal" id="connectionDialog" aria-labelledby="connectionTitle">
+    <form id="connectionForm" novalidate>
+      <div class="modal-header">
+        <div>
+          <p class="modal-kicker">配对这两台电脑</p>
+          <h2 id="connectionTitle">连接另一台设备</h2>
+        </div>
+        <button class="modal-close" type="button" data-close="connectionDialog" aria-label="关闭">×</button>
+      </div>
+
+      <div class="pairing-code-block">
+        <div>
+          <label>这台电脑的配对码</label>
+          <p>把它填到另一台电脑的连接窗口</p>
+        </div>
+        <div class="code-row">
+          <code id="ownPairingCode">————————</code>
+          <button id="copyCodeButton" type="button">复制</button>
+        </div>
+      </div>
+
+      <div class="field-group">
+        <div class="field-label-row">
+          <label>发现的设备</label>
+          <button class="text-button" id="refreshPeersButton" type="button">刷新</button>
+        </div>
+        <div class="peer-list" id="peerList"></div>
+        <button class="manual-toggle" id="manualToggle" type="button">没有看到设备？手动填写 IP</button>
+        <div class="manual-fields" id="manualFields" hidden>
+          <label>IP 地址
+            <input id="manualHost" type="text" placeholder="例如 192.168.1.20" autocomplete="off">
+          </label>
+          <label class="port-field">端口
+            <input id="manualPort" type="number" value="47822" min="1" max="65535">
+          </label>
+        </div>
+      </div>
+
+      <label class="code-field">另一台电脑的配对码
+        <input id="remoteCode" type="text" placeholder="20 位字母和数字" maxlength="24" autocomplete="off" spellcheck="false">
+      </label>
+      <p class="form-error" id="connectionError" role="alert"></p>
+
+      <div class="modal-actions">
+        <button class="secondary-button" id="disconnectButton" type="button" hidden>断开连接</button>
+        <button class="secondary-button" type="button" data-close="connectionDialog">取消</button>
+        <button class="primary-button" id="connectSubmit" type="submit">连接并开始传输</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal help-modal" id="helpDialog" aria-labelledby="helpTitle">
+    <div class="modal-header">
+      <div>
+        <p class="modal-kicker">第一次使用</p>
+        <h2 id="helpTitle">三步开始传文件</h2>
+      </div>
+      <button class="modal-close" type="button" data-close="helpDialog" aria-label="关闭">×</button>
+    </div>
+    <ol class="help-steps">
+      <li><span>1</span><div><strong>两台电脑都打开 DeskFlow Drop</strong><p>保持两台电脑在同一个局域网，DeskFlow 可以继续同时运行。</p></div></li>
+      <li><span>2</span><div><strong>互相填入配对码</strong><p>选择自动发现的设备，把对方的配对码填进来。没有发现设备时，可填写对方 IPv4 地址。</p></div></li>
+      <li><span>3</span><div><strong>拖入文件，或拖出已接收文件</strong><p>拖进中间窗口即可发送。接收完成后，把记录拖进 Finder 或资源管理器，就能放到你想要的位置。</p></div></li>
+    </ol>
+    <div class="help-note">
+      <strong>Windows 防火墙</strong>
+      <p>第一次打开时请允许网络访问。若连接失败，检查对方是否允许应用通过专用网络防火墙，并确认 47821、47822 端口没有被占用。</p>
+    </div>
+    <div class="modal-actions">
+      <button class="primary-button" type="button" data-close="helpDialog">知道了</button>
+    </div>
+  </dialog>
+
+  <div class="toast-region" id="toastRegion" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,75 @@
+{
+  "name": "deskflow-drop",
+  "productName": "DeskFlow Drop",
+  "version": "1.0.0",
+  "description": "Drag files between Windows and macOS on your local network.",
+  "main": "main/main.js",
+  "author": "DeskFlow Drop",
+  "license": "MIT",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "smoke": "node scripts/smoke.js",
+    "icon": "electron scripts/generate-icon.js",
+    "dist:mac": "electron-builder --mac",
+    "dist:mac:manual": "node scripts/package-mac.js",
+    "dist:win": "electron-builder --win",
+    "dist:linux": "electron-builder --linux"
+  },
+  "devDependencies": {
+    "electron": "^39.0.0",
+    "electron-builder": "^26.0.12",
+    "playwright-core": "^1.65.2",
+    "png-to-ico": "^3.0.2"
+  },
+  "build": {
+    "appId": "com.deskflow.drop",
+    "files": [
+      "main/**/*",
+      "renderer/**/*",
+      "common/**/*",
+      "build/icon.png",
+      "package.json"
+    ],
+    "directories": {
+      "output": "release"
+    },
+    "mac": {
+      "icon": "build/icon.icns",
+      "category": "public.app-category.utilities",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "hardenedRuntime": true,
+      "gatekeeperAssess": false
+    },
+    "win": {
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ]
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "target": [
+        "AppImage"
+      ],
+      "category": "Utility"
+    }
+  },
+  "allowScripts": {
+    "electron@39.8.10": true
+  }
+}
