@@ -14,8 +14,8 @@
     "dist:mac": "electron-builder --mac",
     "dist:mac:manual": "node scripts/package-mac.js",
     "dist:win": "electron-builder --win",
-    "dist:win:x64": "electron-builder --win --x64 --config.directories.output=release/x64",
-    "dist:win:arm64": "electron-builder --win --arm64 --config.directories.output=release/arm64",
+    "dist:win:x64": "electron-builder --win --config scripts/electron-builder-x64.cjs",
+    "dist:win:arm64": "electron-builder --win --config scripts/electron-builder-arm64.cjs",
     "dist:linux": "electron-builder --linux"
   },
   "devDependencies": {
