@@ -7,7 +7,7 @@
   <title>DeskFlow Drop</title>
   <link rel="stylesheet" href="styles.css">
 </head>
-<body>
+<body data-page="transfer">
   <div class="app-shell">
     <header class="titlebar">
       <div class="brand" aria-label="DeskFlow Drop">
@@ -32,6 +32,11 @@
         </button>
       </div>
     </header>
+
+    <nav class="page-nav" aria-label="功能切换">
+      <button class="page-tab is-active" type="button" data-page-target="transfer">文件传输</button>
+      <button class="page-tab" type="button" data-page-target="ssh">SSH 管理</button>
+    </nav>
 
     <main class="main-content">
       <section class="workspace" aria-labelledby="pageTitle">
@@ -112,6 +117,81 @@
         </div>
         <div class="transfer-list" id="transferList" aria-live="polite"></div>
       </section>
+
+      <section class="ssh-page" id="sshPage" aria-labelledby="sshPageTitle">
+        <aside class="ssh-sidebar">
+          <div class="ssh-sidebar-head">
+            <div>
+              <p class="intro-label">Remote hosts</p>
+              <h2 id="sshPageTitle">SSH 管理</h2>
+            </div>
+            <button class="primary-button small" id="addSshHostButton" type="button">添加</button>
+          </div>
+          <div class="ssh-availability" id="sshAvailability" hidden></div>
+          <div class="ssh-host-list" id="sshHostList" role="list"></div>
+        </aside>
+
+        <div class="ssh-detail">
+          <div class="ssh-empty" id="sshEmpty">
+            <span class="ssh-empty-icon" aria-hidden="true">
+              <svg viewBox="0 0 32 32"><rect x="3" y="5" width="26" height="19" rx="2"></rect><path d="m6 20 5-5 4 4 3-3 8 7M9 28h14"></path></svg>
+            </span>
+            <strong>还没有 SSH 主机</strong>
+            <p>添加一台 Linux 机器，查看 CPU、GPU 和内存，或建立端口转发。</p>
+            <button class="primary-button" id="sshEmptyAddButton" type="button">添加第一台主机</button>
+          </div>
+
+          <div class="ssh-detail-content" id="sshDetailContent" hidden>
+            <header class="ssh-detail-header">
+              <div class="ssh-title">
+                <p class="modal-kicker" id="sshHostAddress">—</p>
+                <h1 id="sshHostName">—</h1>
+              </div>
+              <div class="ssh-header-actions">
+                <button class="primary-button" id="sshConnectButton" type="button">连接</button>
+                <button class="secondary-button" id="sshEditHostButton" type="button">编辑</button>
+                <button class="text-button danger-text" id="sshDeleteHostButton" type="button">删除</button>
+              </div>
+            </header>
+            <p class="form-error ssh-host-error" id="sshHostError" role="alert"></p>
+            <button class="text-button" id="sshResetHostKeyButton" type="button" hidden>重置主机指纹</button>
+            <div class="ssh-status-line">
+              <span class="status-dot" id="sshStatusDot"></span>
+              <span id="sshStatusText">未连接</span>
+              <span class="ssh-host-meta" id="sshHostMeta"></span>
+            </div>
+
+            <section class="ssh-metrics" aria-label="系统指标">
+              <article class="metric-card">
+                <div class="metric-head"><span>CPU</span><strong id="sshCpuValue">—</strong></div>
+                <div class="metric-track"><div class="metric-fill" id="sshCpuFill"></div></div>
+                <small id="sshCpuDetail">连接后显示实时指标</small>
+              </article>
+              <article class="metric-card">
+                <div class="metric-head"><span>内存</span><strong id="sshMemoryValue">—</strong></div>
+                <div class="metric-track"><div class="metric-fill memory" id="sshMemoryFill"></div></div>
+                <small id="sshMemoryDetail">连接后显示实时指标</small>
+              </article>
+              <article class="metric-card gpu-card" id="sshGpuCard" hidden>
+                <div class="metric-head"><span>GPU</span><strong id="sshGpuValue">—</strong></div>
+                <div class="gpu-grid" id="sshGpuGrid"></div>
+              </article>
+              <article class="metric-note" id="sshMetricNote" hidden></article>
+            </section>
+
+            <section class="ssh-forwards">
+              <div class="section-heading ssh-forward-heading">
+                <h2>端口转发</h2>
+                <div class="ssh-forward-heading-actions">
+                  <span id="sshForwardCount">还没有规则</span>
+                  <button class="secondary-button small" id="addSshForwardButton" type="button" disabled>添加转发</button>
+                </div>
+              </div>
+              <div class="ssh-forward-list" id="sshForwardList"></div>
+            </section>
+          </div>
+        </div>
+      </section>
     </main>
 
     <footer class="footer">
@@ -191,6 +271,106 @@
     <div class="modal-actions">
       <button class="primary-button" type="button" data-close="helpDialog">知道了</button>
     </div>
+  </dialog>
+
+  <dialog class="modal ssh-host-modal" id="sshHostDialog" aria-labelledby="sshHostDialogTitle">
+    <form id="sshHostForm" novalidate>
+      <div class="modal-header">
+        <div>
+          <p class="modal-kicker" id="sshHostDialogKicker">添加远程主机</p>
+          <h2 id="sshHostDialogTitle">SSH 主机</h2>
+        </div>
+        <button class="modal-close" type="button" data-close="sshHostDialog" aria-label="关闭">×</button>
+      </div>
+
+      <div class="field-group">
+        <label class="ssh-field">显示名称
+          <input id="sshHostNameInput" type="text" placeholder="例如 3090 实验机" autocomplete="off">
+        </label>
+        <div class="manual-fields">
+          <label>主机地址
+            <input id="sshHostAddressInput" type="text" placeholder="IP、域名或 ~/.ssh/config 别名" autocomplete="off">
+          </label>
+          <label class="port-field">端口
+            <input id="sshHostPortInput" type="number" value="22" min="1" max="65535">
+          </label>
+        </div>
+        <label class="ssh-field">用户名（可选）
+          <input id="sshHostUserInput" type="text" placeholder="不填则使用 ssh 配置" autocomplete="off">
+        </label>
+        <label class="ssh-field">认证方式
+          <select id="sshAuthType">
+            <option value="key">私钥文件</option>
+            <option value="agent">ssh-agent</option>
+          </select>
+        </label>
+        <div class="ssh-key-field" id="sshKeyField">
+          <label class="ssh-field">私钥路径
+            <input id="sshKeyPathInput" type="text" placeholder="~/.ssh/id_ed25519" autocomplete="off" spellcheck="false">
+          </label>
+          <button class="secondary-button" id="chooseSshKeyButton" type="button">选择文件</button>
+        </div>
+        <p class="ssh-field-hint">加密私钥请先用 <code>ssh-add</code> 加载到 agent。本应用不保存密码或口令。</p>
+      </div>
+
+      <p class="form-error" id="sshHostFormError" role="alert"></p>
+      <div class="modal-actions">
+        <button class="secondary-button" id="sshTestButton" type="button">测试连接</button>
+        <button class="secondary-button" type="button" data-close="sshHostDialog">取消</button>
+        <button class="primary-button" id="sshHostSubmit" type="submit">保存主机</button>
+      </div>
+    </form>
+  </dialog>
+
+  <dialog class="modal ssh-forward-modal" id="sshForwardDialog" aria-labelledby="sshForwardDialogTitle">
+    <form id="sshForwardForm" novalidate>
+      <div class="modal-header">
+        <div>
+          <p class="modal-kicker" id="sshForwardDialogKicker">端口映射</p>
+          <h2 id="sshForwardDialogTitle">添加转发</h2>
+        </div>
+        <button class="modal-close" type="button" data-close="sshForwardDialog" aria-label="关闭">×</button>
+      </div>
+
+      <div class="field-group">
+        <label class="ssh-field">规则名称（可选）
+          <input id="sshForwardNameInput" type="text" placeholder="例如 TensorBoard" autocomplete="off">
+        </label>
+        <label class="ssh-field">方向
+          <select id="sshForwardDirection">
+            <option value="local">本地转发 -L：访问远端服务</option>
+            <option value="remote">远程转发 -R：把本地服务暴露到远端</option>
+          </select>
+        </label>
+        <p class="ssh-field-hint" id="sshForwardHint"></p>
+        <div class="manual-fields">
+          <label>绑定地址
+            <input id="sshForwardBindHost" type="text" value="127.0.0.1" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="port-field">绑定端口
+            <input id="sshForwardBindPort" type="number" min="1" max="65535" placeholder="8888">
+          </label>
+        </div>
+        <div class="manual-fields">
+          <label>目标地址
+            <input id="sshForwardTargetHost" type="text" value="127.0.0.1" autocomplete="off" spellcheck="false">
+          </label>
+          <label class="port-field">目标端口
+            <input id="sshForwardTargetPort" type="number" min="1" max="65535" placeholder="6006">
+          </label>
+        </div>
+        <label class="ssh-checkbox">
+          <input id="sshForwardAutoStart" type="checkbox">
+          <span>主机连接后自动启动</span>
+        </label>
+      </div>
+
+      <p class="form-error" id="sshForwardFormError" role="alert"></p>
+      <div class="modal-actions">
+        <button class="secondary-button" type="button" data-close="sshForwardDialog">取消</button>
+        <button class="primary-button" id="sshForwardSubmit" type="submit">保存规则</button>
+      </div>
+    </form>
   </dialog>
 
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>

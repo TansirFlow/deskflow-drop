@@ -17,7 +17,9 @@ function defaultConfig(dataDir) {
     receiveDir: path.join(os.homedir(), 'Downloads', 'DeskFlow Drop'),
     httpPort: 47822,
     udpPort: 47821,
-    pairing: null
+    pairing: null,
+    sshHosts: [],
+    sshForwards: []
   };
 }
 

@@ -61,9 +61,9 @@ class NetworkService extends EventEmitter {
   constructor(configSource, options = {}) {
     super();
     this.store = configSource?.config && typeof configSource.update === 'function' ? configSource : null;
-    this.config = this.store ? this.store.config : configSource;
-    this.httpPort = options.httpPort ?? this.config.httpPort;
-    this.udpPort = options.udpPort ?? this.config.udpPort;
+    this._config = this.store ? this.store.config : configSource;
+    this.httpPort = options.httpPort ?? this._config.httpPort;
+    this.udpPort = options.udpPort ?? this._config.udpPort;
     this.advertise = options.advertise ?? true;
     this.server = null;
     this.udp = null;
@@ -72,6 +72,10 @@ class NetworkService extends EventEmitter {
     this.uploads = new Map();
     this.timers = [];
     this.running = false;
+  }
+
+  get config() {
+    return this.store ? this.store.config : this._config;
   }
 
   get info() {
@@ -134,14 +138,14 @@ class NetworkService extends EventEmitter {
       const hello = Buffer.from(JSON.stringify({ ...this.info, kind: 'HELLO' }));
       this.udp.send(hello, this.udpPort, '255.255.255.255');
       for (const address of this.broadcastAddresses()) this.udp.send(hello, this.udpPort, address);
+      this.timers.push(setInterval(() => {
+        if (!this.udp) return;
+        const hello = Buffer.from(JSON.stringify({ ...this.info, kind: 'HELLO' }));
+        this.udp.send(hello, this.udpPort, '255.255.255.255');
+        for (const address of this.broadcastAddresses()) this.udp.send(hello, this.udpPort, address);
+        this.prunePeers();
+      }, DISCOVERY_INTERVAL));
     }
-    this.timers.push(setInterval(() => {
-      if (!this.udp) return;
-      const hello = Buffer.from(JSON.stringify({ ...this.info, kind: 'HELLO' }));
-      this.udp.send(hello, this.udpPort, '255.255.255.255');
-      for (const address of this.broadcastAddresses()) this.udp.send(hello, this.udpPort, address);
-      this.prunePeers();
-    }, DISCOVERY_INTERVAL));
   }
 
   broadcastAddresses() {

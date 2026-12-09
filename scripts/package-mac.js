@@ -5,11 +5,12 @@ const fs = require('node:fs/promises');
 const { spawnSync } = require('node:child_process');
 
 const root = path.join(__dirname, '..');
+const pkg = require(path.join(root, 'package.json'));
 const release = path.join(root, 'release');
 const sourceApp = path.join(root, 'node_modules', 'electron', 'dist', 'Electron.app');
 const targetApp = path.join(release, 'DeskFlow Drop.app');
 const staging = path.join(release, 'dmg-root');
-const dmg = path.join(release, `DeskFlow-Drop-1.0.0-${process.arch}.dmg`);
+const dmg = path.join(release, `DeskFlow-Drop-${pkg.version}-${process.arch}.dmg`);
 
 function run(command, args) {
   const result = spawnSync(command, args, { encoding: 'utf8' });
@@ -39,8 +40,8 @@ async function main() {
     CFBundleDisplayName: 'DeskFlow Drop',
     CFBundleName: 'DeskFlow Drop',
     CFBundleIdentifier: 'com.deskflow.drop',
-    CFBundleShortVersionString: '1.0.0',
-    CFBundleVersion: '1.0.0',
+    CFBundleShortVersionString: pkg.version,
+    CFBundleVersion: pkg.version,
     CFBundleIconFile: 'icon.icns',
     LSApplicationCategoryType: 'public.app-category.utilities'
   };

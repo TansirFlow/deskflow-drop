@@ -27,7 +27,66 @@ const els = {
   receivePath: $('#receivePath'),
   transferList: $('#transferList'),
   transferCount: $('#transferCount'),
-  toastRegion: $('#toastRegion')
+  toastRegion: $('#toastRegion'),
+  pageTabs: document.querySelectorAll('.page-tab'),
+  addSshHostButton: $('#addSshHostButton'),
+  sshEmptyAddButton: $('#sshEmptyAddButton'),
+  sshAvailability: $('#sshAvailability'),
+  sshHostList: $('#sshHostList'),
+  sshEmpty: $('#sshEmpty'),
+  sshDetailContent: $('#sshDetailContent'),
+  sshHostAddress: $('#sshHostAddress'),
+  sshHostName: $('#sshHostName'),
+  sshConnectButton: $('#sshConnectButton'),
+  sshEditHostButton: $('#sshEditHostButton'),
+  sshDeleteHostButton: $('#sshDeleteHostButton'),
+  sshHostError: $('#sshHostError'),
+  sshResetHostKeyButton: $('#sshResetHostKeyButton'),
+  sshStatusDot: $('#sshStatusDot'),
+  sshStatusText: $('#sshStatusText'),
+  sshHostMeta: $('#sshHostMeta'),
+  sshCpuValue: $('#sshCpuValue'),
+  sshCpuFill: $('#sshCpuFill'),
+  sshCpuDetail: $('#sshCpuDetail'),
+  sshMemoryValue: $('#sshMemoryValue'),
+  sshMemoryFill: $('#sshMemoryFill'),
+  sshMemoryDetail: $('#sshMemoryDetail'),
+  sshGpuCard: $('#sshGpuCard'),
+  sshGpuValue: $('#sshGpuValue'),
+  sshGpuGrid: $('#sshGpuGrid'),
+  sshMetricNote: $('#sshMetricNote'),
+  sshForwardCount: $('#sshForwardCount'),
+  addSshForwardButton: $('#addSshForwardButton'),
+  sshForwardList: $('#sshForwardList'),
+  sshHostDialog: $('#sshHostDialog'),
+  sshHostForm: $('#sshHostForm'),
+  sshHostDialogTitle: $('#sshHostDialogTitle'),
+  sshHostDialogKicker: $('#sshHostDialogKicker'),
+  sshHostNameInput: $('#sshHostNameInput'),
+  sshHostAddressInput: $('#sshHostAddressInput'),
+  sshHostPortInput: $('#sshHostPortInput'),
+  sshHostUserInput: $('#sshHostUserInput'),
+  sshAuthType: $('#sshAuthType'),
+  sshKeyField: $('#sshKeyField'),
+  sshKeyPathInput: $('#sshKeyPathInput'),
+  chooseSshKeyButton: $('#chooseSshKeyButton'),
+  sshHostFormError: $('#sshHostFormError'),
+  sshTestButton: $('#sshTestButton'),
+  sshHostSubmit: $('#sshHostSubmit'),
+  sshForwardDialog: $('#sshForwardDialog'),
+  sshForwardForm: $('#sshForwardForm'),
+  sshForwardDialogTitle: $('#sshForwardDialogTitle'),
+  sshForwardDialogKicker: $('#sshForwardDialogKicker'),
+  sshForwardNameInput: $('#sshForwardNameInput'),
+  sshForwardDirection: $('#sshForwardDirection'),
+  sshForwardHint: $('#sshForwardHint'),
+  sshForwardBindHost: $('#sshForwardBindHost'),
+  sshForwardBindPort: $('#sshForwardBindPort'),
+  sshForwardTargetHost: $('#sshForwardTargetHost'),
+  sshForwardTargetPort: $('#sshForwardTargetPort'),
+  sshForwardAutoStart: $('#sshForwardAutoStart'),
+  sshForwardFormError: $('#sshForwardFormError'),
+  sshForwardSubmit: $('#sshForwardSubmit')
 };
 
 let state = {
@@ -37,11 +96,17 @@ let state = {
   peers: [],
   connectedPeer: null,
   connecting: false,
-  transfers: []
+  transfers: [],
+  sshAvailable: false,
+  sshHosts: [],
+  sshForwards: []
 };
 let dragDepth = 0;
 let manualMode = false;
 let selectedPeerId = '';
+let sshSelectedId = '';
+let sshEditingId = '';
+let sshForwardEditingId = '';
 const previousStatuses = new Map();
 
 const platformNames = { darwin: 'macOS', win32: 'Windows', linux: 'Linux', unknown: '局域网设备' };
@@ -310,6 +375,327 @@ function renderState() {
   }
 }
 
+function setPage(page) {
+  document.body.dataset.page = page;
+  for (const tab of els.pageTabs) {
+    tab.classList.toggle('is-active', tab.dataset.pageTarget === page);
+  }
+  const caption = document.querySelector('.titlebar-caption');
+  if (caption) caption.textContent = page === 'ssh' ? '远程主机管理' : '局域网文件投递';
+  if (page === 'ssh') renderSsh();
+}
+
+function selectedSshHost() {
+  return state.sshHosts.find((host) => host.id === sshSelectedId) || null;
+}
+
+function sshStatusLabel(status) {
+  return { offline: '未连接', connecting: '连接中', online: '在线', error: '失败' }[status] || status;
+}
+
+function renderSsh() {
+  renderSshHosts();
+  renderSshDetail();
+}
+
+function renderSshHosts() {
+  if (!els.sshHostList) return;
+  els.sshAvailability.hidden = state.sshAvailable;
+  if (!state.sshAvailable) {
+    els.sshAvailability.textContent = '未找到 ssh 命令。macOS 通常自带；Windows 请在“设置 → 应用 → 可选功能”中安装 OpenSSH 客户端。';
+  }
+  if (!state.sshHosts.some((host) => host.id === sshSelectedId)) {
+    sshSelectedId = state.sshHosts[0]?.id || '';
+  }
+  els.sshHostList.replaceChildren();
+  if (!state.sshHosts.length) {
+    const empty = document.createElement('div');
+    empty.className = 'ssh-host-empty';
+    empty.textContent = '还没有主机，点击「添加」开始。';
+    els.sshHostList.append(empty);
+    return;
+  }
+  for (const host of state.sshHosts) {
+    const item = document.createElement('button');
+    item.type = 'button';
+    item.className = `ssh-host-item${host.id === sshSelectedId ? ' is-active' : ''}`;
+    item.dataset.id = host.id;
+    const dot = document.createElement('span');
+    dot.className = `status-dot ${host.status}`;
+    const copy = document.createElement('span');
+    copy.className = 'ssh-host-copy';
+    const name = document.createElement('strong');
+    name.textContent = host.name;
+    const address = document.createElement('small');
+    address.textContent = `${host.username ? `${host.username}@` : ''}${host.host}:${host.port}`;
+    copy.append(name, address);
+    const status = document.createElement('span');
+    status.className = 'ssh-host-status';
+    status.textContent = sshStatusLabel(host.status);
+    item.append(dot, copy, status);
+    item.addEventListener('click', () => {
+      sshSelectedId = host.id;
+      renderSsh();
+    });
+    els.sshHostList.append(item);
+  }
+}
+
+function renderSshDetail() {
+  if (!els.sshDetailContent) return;
+  const host = selectedSshHost();
+  if (!host) {
+    els.sshEmpty.hidden = false;
+    els.sshDetailContent.hidden = true;
+    return;
+  }
+  els.sshEmpty.hidden = true;
+  els.sshDetailContent.hidden = false;
+  els.sshHostName.textContent = host.name;
+  els.sshHostAddress.textContent = `${host.username ? `${host.username}@` : ''}${host.host}:${host.port}`;
+  updateSshStatus(host);
+  updateMetricCards(host.metrics);
+  renderSshForwards(host);
+}
+
+function updateSshStatus(host) {
+  els.sshStatusDot.className = `status-dot ${host.status}`;
+  els.sshStatusText.textContent = sshStatusLabel(host.status);
+  const auth = host.authType === 'agent' ? 'ssh-agent' : '私钥认证';
+  els.sshHostMeta.textContent = host.status === 'online' ? `${auth} · 每 3 秒刷新` : auth;
+  els.sshHostError.textContent = host.error || '';
+  els.sshHostError.classList.toggle('is-visible', Boolean(host.error));
+  els.sshResetHostKeyButton.hidden = !/(指纹|IDENTIFICATION|Host key)/i.test(host.error || '');
+  els.sshConnectButton.textContent = host.status === 'online' ? '断开连接' : host.status === 'connecting' ? '取消连接' : '连接';
+  els.sshConnectButton.disabled = !state.sshAvailable && !['online', 'connecting'].includes(host.status);
+  els.sshConnectButton.title = state.sshAvailable ? '' : '未找到 ssh 命令';
+  els.addSshForwardButton.disabled = false;
+}
+
+function updateMetricCards(metrics) {
+  const supported = !metrics || metrics.supported !== false;
+  const cpu = metrics?.cpuPercent;
+  els.sshCpuValue.textContent = !metrics ? '—' : Number.isFinite(cpu) ? `${cpu.toFixed(0)}%` : supported ? '采样中…' : '—';
+  els.sshCpuFill.style.width = Number.isFinite(cpu) ? `${Math.max(0, Math.min(100, cpu))}%` : '0%';
+  const load = metrics?.load?.length ? metrics.load.map((value) => value.toFixed(2)).join(' / ') : '—';
+  els.sshCpuDetail.textContent = !metrics
+    ? '连接后显示实时指标'
+    : supported ? `${metrics.cores || '—'} 核 · load ${load}` : '当前仅支持 Linux 指标';
+
+  const memory = metrics?.memory;
+  els.sshMemoryValue.textContent = memory ? `${memory.percent.toFixed(0)}%` : '—';
+  els.sshMemoryFill.style.width = memory ? `${Math.max(0, Math.min(100, memory.percent))}%` : '0%';
+  els.sshMemoryDetail.textContent = memory
+    ? `${formatBytes(memory.usedBytes)} / ${formatBytes(memory.totalBytes)}`
+    : '连接后显示实时指标';
+
+  const gpus = metrics?.gpus || [];
+  els.sshGpuCard.hidden = gpus.length === 0;
+  els.sshGpuValue.textContent = gpus.length ? `${gpus.length} 卡` : '—';
+  renderGpuGrid(gpus);
+  els.sshMetricNote.hidden = !metrics || supported;
+  if (metrics && !supported) els.sshMetricNote.textContent = '当前仅支持 Linux 主机的 /proc 指标。';
+}
+
+function renderGpuGrid(gpus) {
+  els.sshGpuGrid.replaceChildren();
+  for (const gpu of gpus) {
+    const item = document.createElement('div');
+    item.className = 'gpu-item';
+    const head = document.createElement('div');
+    head.className = 'gpu-head';
+    const name = document.createElement('strong');
+    name.textContent = gpu.name;
+    name.title = gpu.name;
+    const utilization = document.createElement('span');
+    utilization.textContent = `${gpu.utilization.toFixed(0)}%`;
+    head.append(name, utilization);
+    const track = document.createElement('div');
+    track.className = 'metric-track';
+    const fill = document.createElement('div');
+    fill.className = 'metric-fill gpu';
+    fill.style.width = `${Math.max(0, Math.min(100, gpu.utilization))}%`;
+    track.append(fill);
+    const meta = document.createElement('small');
+    meta.textContent = `${formatBytes(gpu.memoryUsedBytes)} / ${formatBytes(gpu.memoryTotalBytes)} · ${gpu.temperature}°C`;
+    item.append(head, track, meta);
+    els.sshGpuGrid.append(item);
+  }
+}
+
+function renderSshForwards(host) {
+  const rules = state.sshForwards.filter((rule) => rule.hostId === host.id);
+  els.sshForwardCount.textContent = rules.length ? `${rules.length} 条规则` : '还没有规则';
+  els.sshForwardList.replaceChildren();
+  if (!rules.length) {
+    const empty = document.createElement('div');
+    empty.className = 'ssh-forward-empty';
+    empty.textContent = '还没有转发规则。可以添加本地 -L 或远程 -R 转发。';
+    els.sshForwardList.append(empty);
+    return;
+  }
+  const statusNames = { running: '运行中', starting: '启动中…', error: '失败', stopped: '未启动' };
+  for (const rule of rules) {
+    const row = document.createElement('article');
+    row.className = `ssh-forward-row${rule.status === 'error' ? ' is-error' : ''}`;
+    const main = document.createElement('div');
+    main.className = 'ssh-forward-main';
+    const title = document.createElement('div');
+    title.className = 'ssh-forward-title';
+    const name = document.createElement('strong');
+    name.textContent = rule.name;
+    const badge = document.createElement('span');
+    badge.className = `direction-badge ${rule.direction === 'local' ? 'received' : ''}`;
+    badge.textContent = rule.direction === 'local' ? '-L' : '-R';
+    title.append(name, badge);
+    const mapping = document.createElement('div');
+    mapping.className = 'ssh-forward-mapping';
+    mapping.textContent = `${rule.bindHost}:${rule.bindPort} → ${rule.targetHost}:${rule.targetPort}`;
+    main.append(title, mapping);
+    if (rule.error) {
+      const error = document.createElement('div');
+      error.className = 'ssh-forward-error';
+      error.textContent = rule.error;
+      main.append(error);
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'ssh-forward-actions';
+    const status = document.createElement('span');
+    status.className = `ssh-forward-status ${rule.status}`;
+    status.textContent = statusNames[rule.status] || rule.status;
+    const active = ['running', 'starting'].includes(rule.status);
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'row-button';
+    toggle.textContent = active ? '停止' : '启动';
+    toggle.disabled = !active && host.status !== 'online';
+    toggle.addEventListener('click', async () => {
+      try {
+        if (active) await api.stopSshForward(rule.id);
+        else await api.startSshForward(rule.id);
+      } catch (error) { toast(error.message, 'error'); }
+    });
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'text-button';
+    edit.textContent = '编辑';
+    edit.addEventListener('click', () => openSshForwardDialog(rule));
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.className = 'text-button danger-text';
+    remove.textContent = '删除';
+    remove.addEventListener('click', async () => {
+      if (!confirm(`删除转发规则「${rule.name}」？`)) return;
+      try {
+        await api.deleteSshForward(rule.id);
+        toast('转发规则已删除');
+      } catch (error) { toast(error.message, 'error'); }
+    });
+    actions.append(status, toggle, edit, remove);
+    row.append(main, actions);
+    els.sshForwardList.append(row);
+  }
+}
+
+function updateSshMetrics() {
+  const host = selectedSshHost();
+  if (!host) return;
+  updateSshStatus(host);
+  updateMetricCards(host.metrics);
+}
+
+function syncSshAuthUi() {
+  els.sshKeyField.hidden = els.sshAuthType.value !== 'key';
+}
+
+function openSshHostDialog(host = null) {
+  sshEditingId = host?.id || '';
+  els.sshHostDialogTitle.textContent = host ? '编辑 SSH 主机' : 'SSH 主机';
+  els.sshHostDialogKicker.textContent = host ? '更新连接信息' : '添加远程主机';
+  els.sshHostFormError.textContent = '';
+  els.sshHostFormError.classList.remove('is-success');
+  els.sshHostNameInput.value = host?.name || '';
+  els.sshHostAddressInput.value = host?.host || '';
+  els.sshHostPortInput.value = host?.port || 22;
+  els.sshHostUserInput.value = host?.username || '';
+  els.sshAuthType.value = host?.authType || 'key';
+  els.sshKeyPathInput.value = host?.keyPath || '~/.ssh/id_ed25519';
+  els.sshHostSubmit.textContent = host ? '保存修改' : '保存主机';
+  els.sshTestButton.disabled = !state.sshAvailable;
+  els.sshTestButton.title = state.sshAvailable ? '' : '未找到 ssh 命令';
+  syncSshAuthUi();
+  els.sshHostDialog.showModal();
+  setTimeout(() => els.sshHostAddressInput.focus(), 50);
+}
+
+function sshHostPayload() {
+  return {
+    id: sshEditingId || undefined,
+    name: els.sshHostNameInput.value.trim(),
+    host: els.sshHostAddressInput.value.trim(),
+    port: Number(els.sshHostPortInput.value),
+    username: els.sshHostUserInput.value.trim(),
+    authType: els.sshAuthType.value,
+    keyPath: els.sshKeyPathInput.value.trim()
+  };
+}
+
+function updateSshForwardHint() {
+  const direction = els.sshForwardDirection.value;
+  const bindHost = els.sshForwardBindHost.value.trim() || '127.0.0.1';
+  const bindPort = els.sshForwardBindPort.value || '端口';
+  const targetHost = els.sshForwardTargetHost.value.trim() || '127.0.0.1';
+  const targetPort = els.sshForwardTargetPort.value || '端口';
+  els.sshForwardHint.textContent = direction === 'local'
+    ? `本机 ${bindHost}:${bindPort} → 远端 ${targetHost}:${targetPort}`
+    : `远端 ${bindHost}:${bindPort} → 本机 ${targetHost}:${targetPort}`;
+}
+
+function openSshForwardDialog(rule = null) {
+  const host = selectedSshHost();
+  if (!host) return;
+  sshForwardEditingId = rule?.id || '';
+  els.sshForwardDialogTitle.textContent = rule ? '编辑转发' : '添加转发';
+  els.sshForwardDialogKicker.textContent = host.name;
+  els.sshForwardFormError.textContent = '';
+  els.sshForwardNameInput.value = rule?.name || '';
+  els.sshForwardDirection.value = rule?.direction || 'local';
+  els.sshForwardBindHost.value = rule?.bindHost || '127.0.0.1';
+  els.sshForwardBindPort.value = rule?.bindPort || 8888;
+  els.sshForwardTargetHost.value = rule?.targetHost || '127.0.0.1';
+  els.sshForwardTargetPort.value = rule?.targetPort || 6006;
+  els.sshForwardAutoStart.checked = Boolean(rule?.autoStart);
+  els.sshForwardSubmit.textContent = rule ? '保存修改' : '保存规则';
+  updateSshForwardHint();
+  els.sshForwardDialog.showModal();
+  setTimeout(() => els.sshForwardBindPort.focus(), 50);
+}
+
+function sshForwardPayload() {
+  return {
+    id: sshForwardEditingId || undefined,
+    hostId: selectedSshHost()?.id,
+    name: els.sshForwardNameInput.value.trim(),
+    direction: els.sshForwardDirection.value,
+    bindHost: els.sshForwardBindHost.value.trim(),
+    bindPort: Number(els.sshForwardBindPort.value),
+    targetHost: els.sshForwardTargetHost.value.trim(),
+    targetPort: Number(els.sshForwardTargetPort.value),
+    autoStart: els.sshForwardAutoStart.checked
+  };
+}
+
+function applySshUpdate(payload) {
+  state.sshAvailable = Boolean(payload.available);
+  state.sshHosts = Array.isArray(payload.hosts) ? payload.hosts : [];
+  state.sshForwards = Array.isArray(payload.forwards) ? payload.forwards : [];
+  renderSshHosts();
+  if (document.body.dataset.page !== 'ssh') return;
+  if (payload.reason === 'metrics') updateSshMetrics();
+  else renderSshDetail();
+}
+
 function openConnectionDialog() {
   els.connectionError.textContent = '';
   els.connectionDialog.showModal();
@@ -344,8 +730,103 @@ async function chooseAndSend() {
 
 function bindEvents() {
   els.connectionButton.addEventListener('click', openConnectionDialog);
+  for (const tab of els.pageTabs) {
+    tab.addEventListener('click', () => setPage(tab.dataset.pageTarget));
+  }
   $('#minimizeButton').addEventListener('click', () => api.minimize());
   $('#closeButton').addEventListener('click', () => api.close());
+  els.addSshHostButton.addEventListener('click', () => openSshHostDialog());
+  els.sshEmptyAddButton.addEventListener('click', () => openSshHostDialog());
+  els.sshAuthType.addEventListener('change', syncSshAuthUi);
+  els.chooseSshKeyButton.addEventListener('click', async () => {
+    try {
+      const file = await api.chooseSshKey();
+      if (file) {
+        els.sshKeyPathInput.value = file;
+        els.sshAuthType.value = 'key';
+        syncSshAuthUi();
+      }
+    } catch (error) { toast(error.message, 'error'); }
+  });
+  els.sshHostForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    els.sshHostFormError.classList.remove('is-success');
+    const editing = Boolean(sshEditingId);
+    try {
+      const host = await api.saveSshHost(sshHostPayload());
+      sshSelectedId = host.id;
+      els.sshHostDialog.close();
+      toast(editing ? '主机已更新' : '主机已添加', 'success');
+      renderSsh();
+    } catch (error) {
+      els.sshHostFormError.textContent = error.message;
+    }
+  });
+  els.sshTestButton.addEventListener('click', async () => {
+    const original = els.sshTestButton.textContent;
+    els.sshTestButton.disabled = true;
+    els.sshTestButton.textContent = '测试中…';
+    els.sshHostFormError.classList.remove('is-success');
+    els.sshHostFormError.textContent = '';
+    try {
+      const result = await api.testSshHost(sshHostPayload());
+      els.sshHostFormError.textContent = `连接成功：${result.output.replace('DFD_OK', '').trim() || 'SSH 可用'}`;
+      els.sshHostFormError.classList.add('is-success');
+    } catch (error) {
+      els.sshHostFormError.textContent = error.message;
+    } finally {
+      els.sshTestButton.disabled = false;
+      els.sshTestButton.textContent = original;
+    }
+  });
+  els.sshConnectButton.addEventListener('click', async () => {
+    const host = selectedSshHost();
+    if (!host) return;
+    try {
+      if (host.status === 'online' || host.status === 'connecting') await api.disconnectSsh(host.id);
+      else await api.connectSsh(host.id);
+    } catch (error) { toast(error.message, 'error'); }
+  });
+  els.sshEditHostButton.addEventListener('click', () => {
+    const host = selectedSshHost();
+    if (host) openSshHostDialog(host);
+  });
+  els.sshDeleteHostButton.addEventListener('click', async () => {
+    const host = selectedSshHost();
+    if (!host || !confirm(`删除 SSH 主机「${host.name}」及其转发规则？`)) return;
+    try {
+      await api.deleteSshHost(host.id);
+      sshSelectedId = '';
+      toast('主机已删除');
+      renderSsh();
+    } catch (error) { toast(error.message, 'error'); }
+  });
+  els.sshResetHostKeyButton.addEventListener('click', async () => {
+    const host = selectedSshHost();
+    if (!host || !confirm('清除已保存的主机指纹？下次连接会重新信任当前主机密钥。')) return;
+    try {
+      await api.resetSshHostKey(host.id);
+      toast('主机指纹已清除，请重新连接', 'success');
+      renderSsh();
+    } catch (error) { toast(error.message, 'error'); }
+  });
+  els.addSshForwardButton.addEventListener('click', () => openSshForwardDialog());
+  els.sshForwardDirection.addEventListener('change', updateSshForwardHint);
+  for (const input of [els.sshForwardBindHost, els.sshForwardBindPort, els.sshForwardTargetHost, els.sshForwardTargetPort]) {
+    input.addEventListener('input', updateSshForwardHint);
+  }
+  els.sshForwardForm.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const editing = Boolean(sshForwardEditingId);
+    try {
+      await api.saveSshForward(sshForwardPayload());
+      els.sshForwardDialog.close();
+      toast(editing ? '转发规则已更新' : '转发规则已添加', 'success');
+      renderSsh();
+    } catch (error) {
+      els.sshForwardFormError.textContent = error.message;
+    }
+  });
   $('#changeFolderButton').addEventListener('click', async () => {
     try {
       const folder = await api.chooseFolder();
@@ -464,11 +945,13 @@ async function start() {
     document.body.dataset.platform = state.info.platform;
     selectedPeerId = state.connectedPeer?.peerId || '';
     renderState();
+    if (document.body.dataset.page === 'ssh') renderSsh();
     api.onState((next) => {
       state = next;
       if (!els.connectionDialog.open) selectedPeerId = next.connectedPeer?.peerId || selectedPeerId;
       renderState();
     });
+    if (api.onSshUpdate) api.onSshUpdate(applySshUpdate);
   } catch (error) {
     toast(`读取应用状态失败：${error.message}`, 'error');
   }

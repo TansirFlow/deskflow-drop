@@ -2,10 +2,12 @@
 
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
 const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { ConfigStore } = require('./config');
 const { NetworkService } = require('./network');
+const { SshManager } = require('./ssh');
 
 const DATA_DIR = process.env.DESKFLOW_DATA_DIR || path.join(app.getPath('userData'));
 app.setPath('userData', DATA_DIR);
@@ -13,6 +15,7 @@ app.setPath('userData', DATA_DIR);
 let window;
 let store;
 let network;
+let ssh;
 let connectedPeer = null;
 let connecting = false;
 const transfers = new Map();
@@ -25,7 +28,10 @@ function snapshot() {
     peers: network?.peerList || [],
     connectedPeer,
     connecting,
-    transfers: [...transfers.values()].sort((a, b) => b.startedAt - a.startedAt).slice(0, 60)
+    transfers: [...transfers.values()].sort((a, b) => b.startedAt - a.startedAt).slice(0, 60),
+    sshAvailable: ssh?.available || false,
+    sshHosts: ssh?.listHosts() || [],
+    sshForwards: ssh?.listForwards() || []
   };
 }
 
@@ -186,6 +192,24 @@ function registerIpc() {
       upsertTransfer({ id, status: 'failed', error: '接收不能单独取消，请关闭发送端连接' });
     }
   });
+  ipcMain.handle('ssh:host:save', (_event, payload) => ssh.saveHost(payload));
+  ipcMain.handle('ssh:host:delete', (_event, hostId) => ssh.deleteHost(hostId));
+  ipcMain.handle('ssh:connect', (_event, hostId) => ssh.connect(hostId));
+  ipcMain.handle('ssh:disconnect', (_event, hostId) => ssh.disconnect(hostId));
+  ipcMain.handle('ssh:test', (_event, payload) => ssh.testHost(payload));
+  ipcMain.handle('ssh:key:choose', async () => {
+    const result = await dialog.showOpenDialog(window, {
+      title: '选择 SSH 私钥',
+      defaultPath: path.join(os.homedir(), '.ssh'),
+      properties: ['openFile', 'showHiddenFiles']
+    });
+    return result.canceled ? null : result.filePaths[0] || null;
+  });
+  ipcMain.handle('ssh:forward:save', (_event, payload) => ssh.saveForward(payload));
+  ipcMain.handle('ssh:forward:delete', (_event, ruleId) => ssh.deleteForward(ruleId));
+  ipcMain.handle('ssh:forward:start', (_event, ruleId) => ssh.startForward(ruleId));
+  ipcMain.handle('ssh:forward:stop', (_event, ruleId) => ssh.stopForward(ruleId));
+  ipcMain.handle('ssh:known-hosts:reset', (_event, hostId) => ssh.resetKnownHost(hostId));
   ipcMain.on('transfers:drag-out', (event, ids) => {
     if (!Array.isArray(ids)) return event.returnValue = false;
     const items = ids.map((id) => transfers.get(id)).filter((item) => item?.status === 'complete' && item.direction === 'received' && item.savedPath).map((item) => ({ file: item.savedPath }));
@@ -201,6 +225,11 @@ app.on('ready', async () => {
     return;
   }
   store = new ConfigStore(DATA_DIR);
+  ssh = new SshManager(store);
+  ssh.on('update', (payload) => {
+    if (window && !window.isDestroyed()) window.webContents.send('ssh:update', payload);
+  });
+  await ssh.start();
   network = new NetworkService(store);
   network.on('listening', pushState);
   network.on('peers', pushState);
@@ -246,7 +275,7 @@ app.on('second-instance', () => {
 });
 
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => network?.stop());
+app.on('before-quit', () => { ssh?.stopAll(); network?.stop(); });
 app.on('activate', () => {
   if (BrowserWindow.getAllWindows().length === 0) createWindow();
 });

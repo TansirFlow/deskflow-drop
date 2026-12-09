@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const fs = require('node:fs/promises');
+const os = require('node:os');
 const { _electron } = require('playwright-core');
 
 const root = path.join(__dirname, '..');
@@ -11,15 +12,53 @@ const artifacts = path.join(root, '.artifacts');
 (async () => {
   await fs.mkdir(artifacts, { recursive: true });
   const runtime = path.join(root, '.runtime', 'smoke');
+  await fs.rm(runtime, { recursive: true, force: true });
   await fs.mkdir(runtime, { recursive: true });
+  await fs.writeFile(path.join(runtime, 'config.json'), JSON.stringify({
+    pairingCode: 'ABCDEF0123456789ABCD',
+    httpPort: 0,
+    udpPort: 0
+  }), 'utf8');
+  const fakeBin = path.join(runtime, 'fake-bin');
+  await fs.mkdir(fakeBin, { recursive: true });
+  const fakeSsh = path.join(fakeBin, 'ssh');
+  await fs.writeFile(fakeSsh, [
+    '#!/bin/sh',
+    'args="$*"',
+    'case "$args" in',
+    '  *"-V"*) echo "OpenSSH_9.9p1" >&2; exit 0 ;;',
+    '  *"-p 1 "*) echo "ssh: connect to host 127.0.0.1 port 1: Connection refused" >&2; exit 255 ;;',
+    '  *"-N "*) sleep 600; exit 0 ;;',
+    '  *DFD_OK*) echo "DFD_OK Linux"; exit 0 ;;',
+    '  *DFD_BEGIN*)',
+    '    n=0',
+    '    while :; do',
+    '      n=$((n+1))',
+    '      printf "DFD_BEGIN %s\\n" "$(date +%s)"',
+    '      echo "DFD_SYS Linux|fake-host|8"',
+    '      echo "DFD_CPU cpu $((n*100)) 0 $((n*100)) $((n*800)) 0 0 0 0"',
+    '      echo "DFD_MEM MemTotal: 1000 kB"',
+    '      echo "DFD_MEM MemAvailable: 250 kB"',
+    '      echo "DFD_LOAD 1.00 0.50 0.25 1/100 1"',
+    '      echo "DFD_UPTIME 100.0"',
+    '      echo "DFD_GPU 0, Fake GPU, 42, 1024, 8192, 50"',
+    '      echo "DFD_END"',
+    '      sleep 0.5',
+    '    done ;;',
+    'esac',
+    'exit 0'
+  ].join('\n'), { mode: 0o755 });
   const app = await _electron.launch({
     executablePath,
     args: process.env.DESKFLOW_APP_PATH ? [] : [root],
-    env: { ...process.env, DESKFLOW_DATA_DIR: runtime },
+    env: { ...process.env, DESKFLOW_DATA_DIR: runtime, PATH: `${fakeBin}:${process.env.PATH}` },
     timeout: 30000
   });
+  const mainErrors = [];
+  app.process().stderr?.on('data', (chunk) => mainErrors.push(String(chunk)));
   try {
     const page = await app.firstWindow();
+    console.log('STEP window');
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     page.on('console', (message) => {
@@ -29,6 +68,7 @@ const artifacts = path.join(root, '.artifacts');
     await page.waitForFunction(() => window.deskflow && document.querySelector('#ownPairingCode').textContent.includes(' '));
     const initial = await page.evaluate(() => window.deskflow.getState());
     if (!initial.pairingCode || !initial.receiveDir) throw new Error('应用状态未正确初始化');
+    console.log('STEP state');
     await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-main.png') });
 
     await page.evaluate(() => document.querySelector('#connectionButton').click());
@@ -42,8 +82,102 @@ const artifacts = path.join(root, '.artifacts');
     if (!modal.open || modal.codeLength !== 20) throw new Error('配对弹窗状态不正确');
     await page.evaluate(() => document.querySelector('[data-close="connectionDialog"]').click());
     await page.waitForFunction(() => !document.querySelector('#connectionDialog').open);
+    console.log('STEP connection dialog');
+
+    await page.evaluate(() => document.querySelector('[data-page-target="ssh"]').click());
+    await page.waitForFunction(() => document.body.dataset.page === 'ssh');
+    console.log('STEP ssh page');
+    const sshView = await page.evaluate(() => ({
+      page: document.body.dataset.page,
+      available: document.querySelector('#sshAvailability').hidden,
+      hasAddButton: Boolean(document.querySelector('#addSshHostButton'))
+    }));
+    if (sshView.page !== 'ssh' || !sshView.hasAddButton) throw new Error('SSH 页面未正确显示');
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-ssh.png') });
+
+    await page.evaluate(() => document.querySelector('#addSshHostButton').click());
+    await page.waitForSelector('#sshHostDialog[open]');
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-ssh-host.png') });
+    const sshDialog = await page.evaluate(() => ({
+      open: document.querySelector('#sshHostDialog').open,
+      hasAddress: Boolean(document.querySelector('#sshHostAddressInput')),
+      authType: document.querySelector('#sshAuthType').value
+    }));
+    if (!sshDialog.open || !sshDialog.hasAddress || sshDialog.authType !== 'key') {
+      throw new Error('SSH 主机弹窗状态不正确');
+    }
+    await page.evaluate(() => document.querySelector('[data-close="sshHostDialog"]').click());
+    await page.waitForFunction(() => !document.querySelector('#sshHostDialog').open);
+    console.log('STEP ssh dialog');
+
+    await page.click('#addSshHostButton');
+    await page.waitForSelector('#sshHostDialog[open]');
+    await page.fill('#sshHostNameInput', 'Smoke Host');
+    await page.fill('#sshHostAddressInput', '127.0.0.1');
+    await page.fill('#sshHostPortInput', '1');
+    await page.fill('#sshKeyPathInput', path.join(os.homedir(), '.ssh', 'id_ed25519'));
+    await page.evaluate(() => document.querySelector('#sshHostForm').requestSubmit());
+    await page.waitForTimeout(700);
+    const hostSaveState = await page.evaluate(() => ({
+      name: document.querySelector('#sshHostName').textContent,
+      error: document.querySelector('#sshHostFormError').textContent,
+      dialogOpen: document.querySelector('#sshHostDialog').open,
+      hosts: document.querySelectorAll('.ssh-host-item').length
+    }));
+    if (hostSaveState.name !== 'Smoke Host') throw new Error(`保存 SSH 主机失败：${JSON.stringify(hostSaveState)}`);
+    console.log('STEP host saved');
+    const savedHost = await page.evaluate(() => ({
+      rows: document.querySelectorAll('.ssh-host-item').length,
+      detail: document.querySelector('#sshHostAddress').textContent
+    }));
+
+    await page.click('#addSshForwardButton');
+    await page.waitForSelector('#sshForwardDialog[open]');
+    await page.fill('#sshForwardBindPort', '18888');
+    await page.fill('#sshForwardTargetPort', '22');
+    await page.evaluate(() => document.querySelector('#sshForwardForm').requestSubmit());
+    await page.waitForFunction(() => document.querySelectorAll('.ssh-forward-row').length === 1);
+    await page.waitForFunction(() => !document.querySelector('#sshForwardDialog').open);
+    console.log('STEP forward saved');
+    const forwardText = await page.evaluate(() => document.querySelector('.ssh-forward-row').textContent);
+
+    await page.click('#sshConnectButton');
+    console.log('STEP connect clicked');
+    await page.waitForFunction(() => document.querySelector('#sshStatusText').textContent === '失败', null, { timeout: 15000 });
+    console.log('STEP connect failed shown');
+    const connectionError = await page.evaluate(() => document.querySelector('#sshHostError').textContent);
+    if (!connectionError) throw new Error('SSH 连接失败时没有显示错误信息');
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-ssh-error.png') });
+
+    await page.click('#addSshHostButton');
+    await page.waitForSelector('#sshHostDialog[open]');
+    await page.fill('#sshHostNameInput', 'Fake Metrics');
+    await page.fill('#sshHostAddressInput', 'fake.local');
+    await page.fill('#sshHostPortInput', '22');
+    await page.fill('#sshHostUserInput', 'demo');
+    await page.selectOption('#sshAuthType', 'agent');
+    await page.evaluate(() => document.querySelector('#sshHostForm').requestSubmit());
+    await page.waitForFunction(() => [...document.querySelectorAll('.ssh-host-item')].some((item) => item.textContent.includes('Fake Metrics')));
+    await page.click('.ssh-host-item:has-text("Fake Metrics")');
+    await page.click('#sshConnectButton');
+    await page.waitForFunction(() => document.querySelector('#sshStatusText').textContent === '在线', null, { timeout: 15000 });
+    await page.waitForFunction(() => {
+      const value = document.querySelector('#sshCpuValue').textContent;
+      return value !== '—' && value !== '采样中…';
+    }, null, { timeout: 15000 });
+    const metrics = await page.evaluate(() => ({
+      cpu: document.querySelector('#sshCpuValue').textContent,
+      memory: document.querySelector('#sshMemoryValue').textContent,
+      memoryDetail: document.querySelector('#sshMemoryDetail').textContent,
+      gpus: document.querySelectorAll('.gpu-item').length,
+      gpuName: document.querySelector('.gpu-item strong')?.textContent,
+      status: document.querySelector('#sshStatusText').textContent
+    }));
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-ssh-metrics.png') });
+
     if (errors.length) throw new Error(`渲染进程错误：${errors.join(' | ')}`);
-    console.log(JSON.stringify({ ok: true, platform: initial.info.platform, peers: initial.peers.length, modal, errors }, null, 2));
+    if (mainErrors.length) throw new Error(`主进程错误：${mainErrors.join(' | ')}`);
+    console.log(JSON.stringify({ ok: true, platform: initial.info.platform, peers: initial.peers.length, modal, sshView, sshDialog, savedHost, forwardText, connectionError, metrics, errors }, null, 2));
   } finally {
     await app.close();
   }
