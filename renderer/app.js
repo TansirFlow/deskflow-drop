@@ -66,6 +66,7 @@ const els = {
   sshHostAddressInput: $('#sshHostAddressInput'),
   sshHostPortInput: $('#sshHostPortInput'),
   sshHostUserInput: $('#sshHostUserInput'),
+  sshHostJumpInput: $('#sshHostJumpInput'),
   sshAuthType: $('#sshAuthType'),
   sshKeyField: $('#sshKeyField'),
   sshKeyPathInput: $('#sshKeyPathInput'),
@@ -462,7 +463,8 @@ function updateSshStatus(host) {
   els.sshStatusDot.className = `status-dot ${host.status}`;
   els.sshStatusText.textContent = sshStatusLabel(host.status);
   const auth = host.authType === 'agent' ? 'ssh-agent' : '私钥认证';
-  els.sshHostMeta.textContent = host.status === 'online' ? `${auth} · 每 3 秒刷新` : auth;
+  const via = host.jump ? ` · 跳板 ${host.jump}` : '';
+  els.sshHostMeta.textContent = `${host.status === 'online' ? `${auth} · 每 3 秒刷新` : auth}${via}`;
   els.sshHostError.textContent = host.error || '';
   els.sshHostError.classList.toggle('is-visible', Boolean(host.error));
   els.sshResetHostKeyButton.hidden = !/(指纹|IDENTIFICATION|Host key)/i.test(host.error || '');
@@ -507,20 +509,39 @@ function renderGpuGrid(gpus) {
     const name = document.createElement('strong');
     name.textContent = gpu.name;
     name.title = gpu.name;
-    const utilization = document.createElement('span');
-    utilization.textContent = `${gpu.utilization.toFixed(0)}%`;
-    head.append(name, utilization);
-    const track = document.createElement('div');
-    track.className = 'metric-track';
-    const fill = document.createElement('div');
-    fill.className = 'metric-fill gpu';
-    fill.style.width = `${Math.max(0, Math.min(100, gpu.utilization))}%`;
-    track.append(fill);
-    const meta = document.createElement('small');
-    meta.textContent = `${formatBytes(gpu.memoryUsedBytes)} / ${formatBytes(gpu.memoryTotalBytes)} · ${gpu.temperature}°C`;
-    item.append(head, track, meta);
+    const temperature = document.createElement('span');
+    temperature.className = 'gpu-temp';
+    temperature.textContent = `${gpu.temperature}°C`;
+    head.append(name, temperature);
+    const utilization = Number.isFinite(gpu.utilization) ? gpu.utilization : 0;
+    const memoryPercent = gpu.memoryTotalBytes ? gpu.memoryUsedBytes / gpu.memoryTotalBytes * 100 : 0;
+    item.append(
+      head,
+      gpuMetricRow('计算核心', utilization, `${utilization.toFixed(0)}%`, 'gpu'),
+      gpuMetricRow('显存', memoryPercent, `${formatBytes(gpu.memoryUsedBytes)} / ${formatBytes(gpu.memoryTotalBytes)}`, 'memory')
+    );
     els.sshGpuGrid.append(item);
   }
+}
+
+function gpuMetricRow(label, percent, valueText, variant) {
+  const row = document.createElement('div');
+  row.className = 'gpu-row';
+  const name = document.createElement('span');
+  name.className = 'gpu-label';
+  name.textContent = label;
+  const track = document.createElement('div');
+  track.className = 'metric-track';
+  const fill = document.createElement('div');
+  fill.className = `metric-fill ${variant}`;
+  fill.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+  track.append(fill);
+  const value = document.createElement('span');
+  value.className = 'gpu-value';
+  value.textContent = valueText;
+  value.title = valueText;
+  row.append(name, track, value);
+  return row;
 }
 
 function renderSshForwards(host) {
@@ -619,6 +640,7 @@ function openSshHostDialog(host = null) {
   els.sshHostAddressInput.value = host?.host || '';
   els.sshHostPortInput.value = host?.port || 22;
   els.sshHostUserInput.value = host?.username || '';
+  els.sshHostJumpInput.value = host?.jump || '';
   els.sshAuthType.value = host?.authType || 'key';
   els.sshKeyPathInput.value = host?.keyPath || '~/.ssh/id_ed25519';
   els.sshHostSubmit.textContent = host ? '保存修改' : '保存主机';
@@ -636,6 +658,7 @@ function sshHostPayload() {
     host: els.sshHostAddressInput.value.trim(),
     port: Number(els.sshHostPortInput.value),
     username: els.sshHostUserInput.value.trim(),
+    jump: els.sshHostJumpInput.value.trim(),
     authType: els.sshAuthType.value,
     keyPath: els.sshKeyPathInput.value.trim()
   };
@@ -734,6 +757,7 @@ function bindEvents() {
     tab.addEventListener('click', () => setPage(tab.dataset.pageTarget));
   }
   $('#minimizeButton').addEventListener('click', () => api.minimize());
+  $('#maximizeButton').addEventListener('click', () => api.maximize());
   $('#closeButton').addEventListener('click', () => api.close());
   els.addSshHostButton.addEventListener('click', () => openSshHostDialog());
   els.sshEmptyAddButton.addEventListener('click', () => openSshHostDialog());

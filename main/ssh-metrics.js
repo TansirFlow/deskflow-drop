@@ -66,11 +66,24 @@ function parsePort(value, label = '端口') {
   return port;
 }
 
+function cleanJump(value) {
+  const text = String(value || '').trim();
+  if (!text) return '';
+  if (text.length > 320) throw new Error('跳板机地址过长');
+  if (text.startsWith('-')) throw new Error('跳板机地址不能以 - 开头');
+  if (/\s/.test(text)) throw new Error('跳板机地址不能包含空格');
+  const match = text.match(/^(?:([A-Za-z0-9._-]+)@)?(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)(?::(\d{1,5}))?$/);
+  if (!match) throw new Error('跳板机格式应为 [user@]host[:port]');
+  if (match[3] !== undefined) parsePort(match[3], '跳板机端口');
+  return text;
+}
+
 function validateHostInput(input) {
   if (!input || typeof input !== 'object') throw new Error('主机信息无效');
   const host = cleanHost(input.host);
   const port = parsePort(input.port ?? 22, 'SSH 端口');
   const username = cleanUsername(input.username);
+  const jump = cleanJump(input.jump);
   const authType = String(input.authType || 'key');
   if (!['key', 'agent'].includes(authType)) throw new Error('认证方式无效');
   let keyPath = '';
@@ -87,6 +100,7 @@ function validateHostInput(input) {
     host,
     port,
     username,
+    jump,
     authType,
     keyPath
   };
@@ -130,6 +144,7 @@ function buildBaseSshArgs(host, knownHostsPath) {
     '-o', 'ServerAliveCountMax=3',
     '-p', String(host.port)
   ];
+  if (host.jump) args.push('-J', host.jump);
   if (host.authType === 'key') {
     args.push('-i', expandHome(host.keyPath), '-o', 'IdentitiesOnly=yes');
   }

@@ -52,6 +52,19 @@ test('parseMetricsBlock marks non-Linux hosts unsupported', () => {
   assert.equal(block.metrics.supported, false);
 });
 
+test('buildMonitorArgs emits -J for a jump host', () => {
+  const host = validateHostInput({ host: 'target', authType: 'agent', jump: 'me@bastion.example.com:2222' });
+  assert.equal(host.jump, 'me@bastion.example.com:2222');
+  const args = buildMonitorArgs(host, '/tmp/known_hosts');
+  assert.equal(args[args.indexOf('-J') + 1], 'me@bastion.example.com:2222');
+  assert.equal(host.jump, 'me@bastion.example.com:2222');
+
+  assert.equal(validateHostInput({ host: 'target', authType: 'agent', jump: '' }).jump, '');
+  assert.equal(validateHostInput({ host: 'target', authType: 'agent', jump: '[::1]:22' }).jump, '[::1]:22');
+  assert.throws(() => validateHostInput({ host: 'target', authType: 'agent', jump: 'bad host' }), /空格/);
+  assert.throws(() => validateHostInput({ host: 'target', authType: 'agent', jump: 'bastion:99999' }), /跳板机端口/);
+});
+
 test('validateHostInput accepts key and agent hosts', () => {
   const keyHost = validateHostInput({
     name: '',

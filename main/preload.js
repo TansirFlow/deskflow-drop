@@ -5,6 +5,7 @@ const { contextBridge, ipcRenderer, webUtils } = require('electron');
 contextBridge.exposeInMainWorld('deskflow', {
   getState: () => ipcRenderer.invoke('state:get'),
   minimize: () => ipcRenderer.invoke('app:minimize'),
+  maximize: () => ipcRenderer.invoke('app:maximize'),
   close: () => ipcRenderer.invoke('app:close'),
   refreshPeers: () => ipcRenderer.invoke('peers:refresh'),
   connect: (payload) => ipcRenderer.invoke('connection:connect', payload),

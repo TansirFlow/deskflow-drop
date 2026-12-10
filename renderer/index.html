@@ -27,6 +27,9 @@
         <button class="window-button" id="minimizeButton" type="button" aria-label="最小化">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 8h8"></path></svg>
         </button>
+        <button class="window-button" id="maximizeButton" type="button" aria-label="最大化">
+          <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="4.5" y="4.5" width="7" height="7" rx="1"></rect></svg>
+        </button>
         <button class="window-button" id="closeButton" type="button" aria-label="关闭">
           <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8m0-8-8 8"></path></svg>
         </button>
@@ -298,6 +301,10 @@
         <label class="ssh-field">用户名（可选）
           <input id="sshHostUserInput" type="text" placeholder="不填则使用 ssh 配置" autocomplete="off">
         </label>
+        <label class="ssh-field">跳板机（可选）
+          <input id="sshHostJumpInput" type="text" placeholder="user@jump.example.com:22" autocomplete="off" spellcheck="false">
+        </label>
+        <p class="ssh-field-hint">经跳板机连接时，跳板机使用自己的 ssh-agent、默认密钥或 ~/.ssh/config 配置。</p>
         <label class="ssh-field">认证方式
           <select id="sshAuthType">
             <option value="key">私钥文件</option>

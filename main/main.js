@@ -1,6 +1,6 @@
 'use strict';
 
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage } = require('electron');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
@@ -13,6 +13,9 @@ const DATA_DIR = process.env.DESKFLOW_DATA_DIR || path.join(app.getPath('userDat
 app.setPath('userData', DATA_DIR);
 
 let window;
+let tray = null;
+let quitting = false;
+let trayHintShown = false;
 let store;
 let network;
 let ssh;
@@ -59,12 +62,7 @@ function createWindow() {
     backgroundColor: '#edf2f5',
     show: false,
     autoHideMenuBar: true,
-    titleBarStyle: 'hidden',
-    titleBarOverlay: {
-      color: '#edf2f5',
-      symbolColor: '#193347',
-      height: 42
-    },
+    ...(process.platform === 'darwin' ? { titleBarStyle: 'hidden' } : { frame: false }),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -79,10 +77,15 @@ function createWindow() {
   });
   window.once('ready-to-show', () => window.show());
   window.on('closed', () => { window = null; });
+  window.on('minimize', () => { if (!quitting) hideToTray(); });
   window.on('close', async (event) => {
-    const active = [...transfers.values()].some((item) => item.status === 'sending' || item.status === 'receiving');
-    if (!active) return;
+    if (quitting) return;
     event.preventDefault();
+    const active = [...transfers.values()].some((item) => item.status === 'sending' || item.status === 'receiving');
+    if (!active) {
+      hideToTray();
+      return;
+    }
     const answer = await dialog.showMessageBox(window, {
       type: 'warning',
       buttons: ['继续传输', '仍然退出'],
@@ -93,7 +96,8 @@ function createWindow() {
     });
     if (answer.response === 1) {
       transfers.clear();
-      window.destroy();
+      quitting = true;
+      app.quit();
     }
   });
   window.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
@@ -104,9 +108,59 @@ async function documentReady() {
   window.webContents.on('did-finish-load', pushState);
 }
 
+function showWindow() {
+  if (!window || window.isDestroyed()) {
+    createWindow();
+    return;
+  }
+  if (process.platform === 'darwin' && app.dock) app.dock.show();
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+}
+
+function hideToTray() {
+  if (!window || window.isDestroyed()) return;
+  window.hide();
+  if (process.platform === 'darwin' && app.dock) app.dock.hide();
+  if (process.platform === 'win32' && tray && !trayHintShown) {
+    trayHintShown = true;
+    try {
+      tray.displayBalloon({
+        title: 'DeskFlow Drop 仍在运行',
+        content: '窗口已收起到系统托盘。点击托盘图标重新打开，右键可退出。'
+      });
+    } catch {}
+  }
+}
+
+function buildTrayMenu() {
+  return Menu.buildFromTemplate([
+    { label: '显示主界面', click: showWindow },
+    { type: 'separator' },
+    { label: '退出 DeskFlow Drop', click: () => { quitting = true; app.quit(); } }
+  ]);
+}
+
+function createTray() {
+  if (tray) return;
+  let image = nativeImage.createFromPath(path.join(__dirname, '..', 'build', 'icon.png'));
+  if (image.isEmpty()) return;
+  image = image.resize(process.platform === 'darwin' ? { width: 18, height: 18 } : { width: 16, height: 16 });
+  tray = new Tray(image);
+  tray.setToolTip('DeskFlow Drop');
+  tray.on('click', showWindow);
+  tray.on('right-click', () => tray.popUpContextMenu(buildTrayMenu()));
+}
+
 function registerIpc() {
   ipcMain.handle('state:get', () => snapshot());
-  ipcMain.handle('app:minimize', () => window?.minimize());
+  ipcMain.handle('app:minimize', () => hideToTray());
+  ipcMain.handle('app:maximize', () => {
+    if (!window || window.isDestroyed()) return;
+    if (window.isMaximized()) window.unmaximize();
+    else window.maximize();
+  });
   ipcMain.handle('app:close', () => window?.close());
   ipcMain.handle('peers:refresh', () => {
     network.emit('peers', network.peerList);
@@ -246,6 +300,7 @@ app.on('ready', async () => {
 
   registerIpc();
   createWindow();
+  createTray();
   try {
     await network.start();
     pushState();
@@ -267,15 +322,8 @@ app.on('ready', async () => {
   }
 });
 
-app.on('second-instance', () => {
-  if (window) {
-    if (window.isMinimized()) window.restore();
-    window.focus();
-  }
-});
+app.on('second-instance', () => showWindow());
 
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { ssh?.stopAll(); network?.stop(); });
-app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) createWindow();
-});
+app.on('before-quit', () => { quitting = true; ssh?.stopAll(); network?.stop(); });
+app.on('activate', () => showWindow());

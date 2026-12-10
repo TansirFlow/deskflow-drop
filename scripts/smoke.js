@@ -101,9 +101,10 @@ const artifacts = path.join(root, '.artifacts');
     const sshDialog = await page.evaluate(() => ({
       open: document.querySelector('#sshHostDialog').open,
       hasAddress: Boolean(document.querySelector('#sshHostAddressInput')),
+      hasJump: Boolean(document.querySelector('#sshHostJumpInput')),
       authType: document.querySelector('#sshAuthType').value
     }));
-    if (!sshDialog.open || !sshDialog.hasAddress || sshDialog.authType !== 'key') {
+    if (!sshDialog.open || !sshDialog.hasAddress || !sshDialog.hasJump || sshDialog.authType !== 'key') {
       throw new Error('SSH 主机弹窗状态不正确');
     }
     await page.evaluate(() => document.querySelector('[data-close="sshHostDialog"]').click());
@@ -115,6 +116,7 @@ const artifacts = path.join(root, '.artifacts');
     await page.fill('#sshHostNameInput', 'Smoke Host');
     await page.fill('#sshHostAddressInput', '127.0.0.1');
     await page.fill('#sshHostPortInput', '1');
+    await page.fill('#sshHostJumpInput', 'bastion.local:2222');
     await page.fill('#sshKeyPathInput', path.join(os.homedir(), '.ssh', 'id_ed25519'));
     await page.evaluate(() => document.querySelector('#sshHostForm').requestSubmit());
     await page.waitForTimeout(700);
@@ -128,8 +130,10 @@ const artifacts = path.join(root, '.artifacts');
     console.log('STEP host saved');
     const savedHost = await page.evaluate(() => ({
       rows: document.querySelectorAll('.ssh-host-item').length,
-      detail: document.querySelector('#sshHostAddress').textContent
+      detail: document.querySelector('#sshHostAddress').textContent,
+      meta: document.querySelector('#sshHostMeta').textContent
     }));
+    if (!savedHost.meta.includes('bastion.local:2222')) throw new Error(`跳板机信息未显示：${savedHost.meta}`);
 
     await page.click('#addSshForwardButton');
     await page.waitForSelector('#sshForwardDialog[open]');
@@ -171,13 +175,41 @@ const artifacts = path.join(root, '.artifacts');
       memoryDetail: document.querySelector('#sshMemoryDetail').textContent,
       gpus: document.querySelectorAll('.gpu-item').length,
       gpuName: document.querySelector('.gpu-item strong')?.textContent,
+      gpuRows: document.querySelectorAll('.gpu-row').length,
+      gpuValues: [...document.querySelectorAll('.gpu-value')].map((item) => item.textContent),
       status: document.querySelector('#sshStatusText').textContent
     }));
+    if (metrics.gpuRows !== 2 || !metrics.gpuValues[0].endsWith('%') || !metrics.gpuValues[1].includes('/')) {
+      throw new Error(`GPU 进度行未正确渲染：${JSON.stringify(metrics)}`);
+    }
     await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-ssh-metrics.png') });
 
     if (errors.length) throw new Error(`渲染进程错误：${errors.join(' | ')}`);
     if (mainErrors.length) throw new Error(`主进程错误：${mainErrors.join(' | ')}`);
-    console.log(JSON.stringify({ ok: true, platform: initial.info.platform, peers: initial.peers.length, modal, sshView, sshDialog, savedHost, forwardText, connectionError, metrics, errors }, null, 2));
+
+    await page.evaluate(() => window.deskflow.minimize());
+    await page.waitForTimeout(600);
+    const windowAfterMinimize = await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      return win ? { visible: win.isVisible(), destroyed: win.isDestroyed() } : null;
+    });
+    if (!windowAfterMinimize || windowAfterMinimize.visible || windowAfterMinimize.destroyed) {
+      throw new Error(`最小化未收起窗口：${JSON.stringify(windowAfterMinimize)}`);
+    }
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show());
+
+    await page.evaluate(() => window.deskflow.close());
+    await page.waitForTimeout(600);
+    const windowAfterClose = await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      return win ? { visible: win.isVisible(), destroyed: win.isDestroyed() } : null;
+    });
+    if (!windowAfterClose || windowAfterClose.visible || windowAfterClose.destroyed) {
+      throw new Error(`关闭未收起窗口：${JSON.stringify(windowAfterClose)}`);
+    }
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show());
+    console.log('STEP tray behaviour');
+    console.log(JSON.stringify({ ok: true, platform: initial.info.platform, peers: initial.peers.length, modal, sshView, sshDialog, savedHost, forwardText, connectionError, metrics, windowAfterMinimize, windowAfterClose, errors }, null, 2));
   } finally {
     await app.close();
   }

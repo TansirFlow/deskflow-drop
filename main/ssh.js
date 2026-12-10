@@ -133,7 +133,7 @@ class SshManager extends EventEmitter {
       createdAt: existing?.createdAt || Date.now()
     };
     if (existing && this.connections.has(existing.id)) {
-      const changed = ['host', 'port', 'username', 'authType', 'keyPath']
+      const changed = ['host', 'port', 'username', 'jump', 'authType', 'keyPath']
         .some((key) => existing[key] !== host[key]);
       if (changed) this.disconnect(existing.id);
     }
