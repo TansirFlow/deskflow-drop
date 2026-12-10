@@ -1,6 +1,6 @@
 # DeskFlow Drop
 
-一个面向 Windows 与 macOS 的局域网拖拽传文件工具。两台电脑都运行它之后，选择对方设备并填入配对码，即可把文件拖进窗口直接发送；接收完成的文件还能从记录中拖进 Finder 或 Windows 资源管理器。配合 DeskFlow 的键鼠跨屏共享，一套鼠标键盘控制两台电脑，文件直接拖过去，来回流转很顺手。
+一个面向 Windows 与 macOS 的局域网拖拽传文件工具。两台电脑都运行它之后，选择对方设备并填入配对码，即可把文件拖进窗口直接发送；接收完成的文件还能从记录中拖进 Finder 或 Windows 资源管理器。配合 [DeskFlow](https://github.com/deskflow/deskflow) 的键鼠跨屏共享，一套鼠标键盘控制两台电脑，文件直接拖过去，来回流转很顺手。
 
 从 1.1 版本开始，应用还提供 SSH 管理页：添加 Linux 主机、查看 CPU / GPU / 内存，并维护本地 `-L` 与远程 `-R` 端口转发。
 
@@ -8,7 +8,7 @@ DeskFlow 可以继续同时运行。本工具不读取 DeskFlow 的配置，也�
 
 ## 和 DeskFlow 一起用
 
-DeskFlow 解决“一套键鼠控制两台电脑”，DeskFlow Drop 解决“文件在两边来回走”。两者同时运行、互不冲突，组合起来两台机器用起来接近一台：
+[DeskFlow](https://github.com/deskflow/deskflow) 解决“一套键鼠控制两台电脑”，DeskFlow Drop 解决“文件在两边来回走”。两者同时运行、互不冲突，组合起来两台机器用起来接近一台：
 
 1. 用 DeskFlow 把 Windows 和 macOS 的鼠标键盘串起来，光标可以从一块屏幕直接移到另一块。
 2. 两台电脑都打开 DeskFlow Drop，完成一次配对码连接。
