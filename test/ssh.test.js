@@ -70,11 +70,11 @@ test('validateHostInput accepts key and agent hosts', () => {
     name: '',
     host: '192.168.1.20',
     port: '22',
-    username: 'tansor',
+    username: 'demo',
     authType: 'key',
     keyPath: KEY_FILE
   });
-  assert.equal(keyHost.name, 'tansor@192.168.1.20');
+  assert.equal(keyHost.name, 'demo@192.168.1.20');
   assert.equal(keyHost.port, 22);
   assert.equal(keyHost.keyPath, KEY_FILE);
 
