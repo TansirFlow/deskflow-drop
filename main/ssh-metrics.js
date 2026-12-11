@@ -78,6 +78,59 @@ function cleanJump(value) {
   return text;
 }
 
+function parseJumpSpec(value) {
+  const text = String(value || '').trim();
+  if (!text) return null;
+  const match = text.match(/^(?:([A-Za-z0-9._-]+)@)?(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9._-]+)(?::(\d{1,5}))?$/);
+  if (!match) return null;
+  return {
+    username: match[1] || '',
+    host: match[2].replace(/^\[|\]$/g, ''),
+    port: match[3] === undefined ? 22 : Number(match[3])
+  };
+}
+
+function normalizeKnownHostKey(value) {
+  const text = String(value || '').trim().toLowerCase();
+  const match = text.match(/^\[(.+)\]:(\d+)$/);
+  if (match) return { host: match[1].replace(/^\[|\]$/g, ''), port: Number(match[2]) };
+  return { host: text.replace(/^\[|\]$/g, ''), port: 22 };
+}
+
+function sshKnownHostKeys(host) {
+  const keys = new Set();
+  const add = (value, port) => {
+    const target = String(value || '').replace(/^\[|\]$/g, '');
+    if (!target) return;
+    keys.add(target);
+    keys.add(`[${target}]:${port || 22}`);
+  };
+  add(host.host, host.port);
+  const jump = parseJumpSpec(host.jump);
+  if (jump) add(jump.host, jump.port);
+  return [...keys];
+}
+
+// Recognises ssh's host-key verification failures and pulls out what we can show the user:
+// the fingerprint(s) ssh reported and, when ssh names an "Offending ... key" line in our
+// known_hosts file, the exact host entry it belongs to (helps tell target from jump host).
+function extractHostKeyError(stderr, knownHostsText) {
+  const text = String(stderr || '');
+  if (!/HOST IDENTIFICATION HAS CHANGED|Host key verification failed|POSSIBLE DNS SPOOFING/i.test(text)) return null;
+  const fingerprints = [...new Set(text.match(/SHA256:[A-Za-z0-9+/=]+/g) || [])].slice(0, 4);
+  let changedHost = '';
+  const offending = text.match(/Offending[^\n]*?key in (.+?):(\d+)/i);
+  if (offending) {
+    const lines = String(knownHostsText || '').split(/\r?\n/);
+    const line = lines[Number(offending[2]) - 1];
+    if (line) {
+      const key = line.trim().split(/\s+/)[0];
+      if (key && !key.startsWith('#')) changedHost = key;
+    }
+  }
+  return { type: 'hostkey', changedHost, fingerprints };
+}
+
 function validateHostInput(input) {
   if (!input || typeof input !== 'object') throw new Error('主机信息无效');
   const host = cleanHost(input.host);
@@ -285,6 +338,10 @@ module.exports = {
   MONITOR_INTERVAL,
   MONITOR_SCRIPT,
   expandHome,
+  parseJumpSpec,
+  normalizeKnownHostKey,
+  sshKnownHostKeys,
+  extractHostKeyError,
   validateHostInput,
   validateForwardInput,
   buildBaseSshArgs,

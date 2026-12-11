@@ -87,7 +87,24 @@ const els = {
   sshForwardTargetPort: $('#sshForwardTargetPort'),
   sshForwardAutoStart: $('#sshForwardAutoStart'),
   sshForwardFormError: $('#sshForwardFormError'),
-  sshForwardSubmit: $('#sshForwardSubmit')
+  sshForwardSubmit: $('#sshForwardSubmit'),
+  sshHostKeyDialog: $('#sshHostKeyDialog'),
+  sshHostKeyTitle: $('#sshHostKeyTitle'),
+  sshHostKeyIntro: $('#sshHostKeyIntro'),
+  sshHostKeyTarget: $('#sshHostKeyTarget'),
+  sshHostKeyJumpRow: $('#sshHostKeyJumpRow'),
+  sshHostKeyJump: $('#sshHostKeyJump'),
+  sshHostKeyFingerprint: $('#sshHostKeyFingerprint'),
+  sshHostKeyError: $('#sshHostKeyError'),
+  sshHostKeyResetButton: $('#sshHostKeyResetButton'),
+  appVersion: $('#appVersion'),
+  updateStatusText: $('#updateStatusText'),
+  checkUpdatesButton: $('#checkUpdatesButton'),
+  updateProgressTrack: $('#updateProgressTrack'),
+  updateProgressFill: $('#updateProgressFill'),
+  updateActions: $('#updateActions'),
+  installUpdateButton: $('#installUpdateButton'),
+  openReleaseButton: $('#openReleaseButton')
 };
 
 let state = {
@@ -100,7 +117,9 @@ let state = {
   transfers: [],
   sshAvailable: false,
   sshHosts: [],
-  sshForwards: []
+  sshForwards: [],
+  appVersion: '',
+  update: null
 };
 let dragDepth = 0;
 let manualMode = false;
@@ -108,6 +127,9 @@ let selectedPeerId = '';
 let sshSelectedId = '';
 let sshEditingId = '';
 let sshForwardEditingId = '';
+let sshHostKeySelectedId = '';
+let lastUpdateStatus = '';
+const hostKeyPrompted = new Map();
 const previousStatuses = new Map();
 
 const platformNames = { darwin: 'macOS', win32: 'Windows', linux: 'Linux', unknown: '局域网设备' };
@@ -467,7 +489,8 @@ function updateSshStatus(host) {
   els.sshHostMeta.textContent = `${host.status === 'online' ? `${auth} · 每 3 秒刷新` : auth}${via}`;
   els.sshHostError.textContent = host.error || '';
   els.sshHostError.classList.toggle('is-visible', Boolean(host.error));
-  els.sshResetHostKeyButton.hidden = !/(指纹|IDENTIFICATION|Host key)/i.test(host.error || '');
+  const hostKeyError = host.errorInfo?.type === 'hostkey' || /(指纹|IDENTIFICATION|Host key)/i.test(host.error || '');
+  els.sshResetHostKeyButton.hidden = !hostKeyError;
   els.sshConnectButton.textContent = host.status === 'online' ? '断开连接' : host.status === 'connecting' ? '取消连接' : '连接';
   els.sshConnectButton.disabled = !state.sshAvailable && !['online', 'connecting'].includes(host.status);
   els.sshConnectButton.title = state.sshAvailable ? '' : '未找到 ssh 命令';
@@ -626,6 +649,94 @@ function updateSshMetrics() {
   updateMetricCards(host.metrics);
 }
 
+function hostKeySignature(host) {
+  const info = host.errorInfo || {};
+  return `${info.changedHost || ''}|${(info.fingerprints || []).join(',')}`;
+}
+
+function maybePromptHostKey() {
+  for (const host of state.sshHosts) {
+    if (host.status !== 'error' || host.errorInfo?.type !== 'hostkey') {
+      if (host.status !== 'error') hostKeyPrompted.delete(host.id);
+      continue;
+    }
+    const signature = hostKeySignature(host);
+    if (hostKeyPrompted.get(host.id) === signature) continue;
+    hostKeyPrompted.set(host.id, signature);
+    openHostKeyDialog(host);
+    return;
+  }
+}
+
+function openHostKeyDialog(host) {
+  if (!host) return;
+  sshHostKeySelectedId = host.id;
+  const info = host.errorInfo || {};
+  const role = info.changedRole;
+  els.sshHostKeyTitle.textContent = role === 'jump' ? '跳板机指纹发生变化' : '主机指纹发生变化';
+  const target = `${host.username ? `${host.username}@` : ''}${host.host}:${host.port}`;
+  els.sshHostKeyTarget.textContent = target;
+  els.sshHostKeyJumpRow.hidden = !host.jump;
+  els.sshHostKeyJump.textContent = host.jump || '—';
+  const fingerprints = Array.isArray(info.fingerprints) ? info.fingerprints : [];
+  els.sshHostKeyFingerprint.textContent = fingerprints.length ? fingerprints.join('\n') : '未知（请先确认服务器身份）';
+  els.sshHostKeyIntro.textContent = role === 'jump'
+    ? `无法验证跳板机 ${host.jump} 的身份：它当前使用的主机密钥与上次记录的不一致。`
+    : role === 'target'
+      ? `无法验证 ${target} 的身份：服务器当前使用的主机密钥与上次记录的不一致。`
+      : `无法验证 ${target} 的身份：目标主机或跳板机的主机密钥与上次记录的不一致。`;
+  els.sshHostKeyError.textContent = '';
+  els.sshHostKeyResetButton.disabled = false;
+  if (!els.sshHostKeyDialog.open) els.sshHostKeyDialog.showModal();
+}
+
+function renderUpdateState() {
+  if (!els.updateStatusText) return;
+  const info = state.update;
+  const current = state.appVersion || info?.currentVersion || '';
+  els.appVersion.textContent = current ? `v${current}` : '—';
+  const platform = document.body.dataset.platform || 'darwin';
+  const status = info?.status || 'idle';
+  let text = '更新检查会在后台自动进行。';
+  if (status === 'checking') text = '正在检查更新…';
+  else if (status === 'up-to-date') text = `已是最新版本（v${info.version || current}）。`;
+  else if (status === 'available') text = `发现新版本 v${info.version}，即将开始下载…`;
+  else if (status === 'downloading') {
+    const total = info.totalBytes ? formatBytes(info.totalBytes) : '未知大小';
+    text = `正在下载 v${info.version}… ${info.progress || 0}%（${formatBytes(info.downloadedBytes)} / ${total}）`;
+  } else if (status === 'ready') {
+    const verified = info.verified ? '，SHA-256 已校验' : '';
+    const action = platform === 'win32'
+      ? '点击「安装更新」会退出应用并自动安装'
+      : platform === 'darwin'
+        ? '打开安装包后把应用拖进「应用程序」即可完成更新'
+        : '点击「安装更新」打开文件所在位置';
+    text = `新版本 v${info.version} 已下载${verified}；${action}。`;
+  } else if (status === 'error') {
+    text = info.error || '检查更新失败';
+  }
+  els.updateStatusText.textContent = text;
+  els.checkUpdatesButton.disabled = status === 'checking';
+  els.updateProgressTrack.hidden = status !== 'downloading';
+  els.updateProgressFill.style.width = `${Math.max(0, Math.min(100, info?.progress || 0))}%`;
+  const ready = status === 'ready';
+  els.installUpdateButton.hidden = !ready;
+  els.installUpdateButton.textContent = platform === 'win32' ? '退出并安装' : platform === 'darwin' ? '打开安装包' : '打开所在位置';
+  els.openReleaseButton.hidden = !info?.releaseUrl;
+  els.updateActions.hidden = !ready && !info?.releaseUrl;
+}
+
+function applyUpdate(update) {
+  if (!update) return;
+  state.update = update;
+  renderUpdateState();
+  if (update.status !== lastUpdateStatus) {
+    if (update.status === 'ready') toast(`新版本 v${update.version} 已下载，可在「使用帮助」中安装`, 'success');
+    if (update.status === 'error' && update.version) toast(update.error || '更新失败', 'error');
+    lastUpdateStatus = update.status;
+  }
+}
+
 function syncSshAuthUi() {
   els.sshKeyField.hidden = els.sshAuthType.value !== 'key';
 }
@@ -714,6 +825,7 @@ function applySshUpdate(payload) {
   state.sshHosts = Array.isArray(payload.hosts) ? payload.hosts : [];
   state.sshForwards = Array.isArray(payload.forwards) ? payload.forwards : [];
   renderSshHosts();
+  maybePromptHostKey();
   if (document.body.dataset.page !== 'ssh') return;
   if (payload.reason === 'metrics') updateSshMetrics();
   else renderSshDetail();
@@ -808,7 +920,10 @@ function bindEvents() {
     if (!host) return;
     try {
       if (host.status === 'online' || host.status === 'connecting') await api.disconnectSsh(host.id);
-      else await api.connectSsh(host.id);
+      else {
+        hostKeyPrompted.delete(host.id);
+        await api.connectSsh(host.id);
+      }
     } catch (error) { toast(error.message, 'error'); }
   });
   els.sshEditHostButton.addEventListener('click', () => {
@@ -825,14 +940,51 @@ function bindEvents() {
       renderSsh();
     } catch (error) { toast(error.message, 'error'); }
   });
-  els.sshResetHostKeyButton.addEventListener('click', async () => {
+  els.sshResetHostKeyButton.addEventListener('click', () => {
     const host = selectedSshHost();
-    if (!host || !confirm('清除已保存的主机指纹？下次连接会重新信任当前主机密钥。')) return;
+    if (!host) return;
+    hostKeyPrompted.delete(host.id);
+    openHostKeyDialog(host);
+  });
+  els.sshHostKeyResetButton.addEventListener('click', async () => {
+    const host = state.sshHosts.find((item) => item.id === sshHostKeySelectedId);
+    if (!host) {
+      els.sshHostKeyDialog.close();
+      return;
+    }
+    els.sshHostKeyResetButton.disabled = true;
+    els.sshHostKeyError.textContent = '';
     try {
       await api.resetSshHostKey(host.id);
-      toast('主机指纹已清除，请重新连接', 'success');
-      renderSsh();
+      hostKeyPrompted.delete(host.id);
+      els.sshHostKeyDialog.close();
+      toast('指纹已重置，正在重新连接…', 'success');
+      await api.connectSsh(host.id);
+    } catch (error) {
+      els.sshHostKeyError.textContent = error.message;
+    } finally {
+      els.sshHostKeyResetButton.disabled = false;
+    }
+  });
+  els.checkUpdatesButton.addEventListener('click', async () => {
+    try {
+      const info = await api.checkUpdates();
+      applyUpdate(info);
+      if (info.status === 'up-to-date') toast(`已是最新版本 v${info.version || info.currentVersion}`, 'success');
     } catch (error) { toast(error.message, 'error'); }
+  });
+  els.installUpdateButton.addEventListener('click', async () => {
+    try {
+      const result = await api.installUpdate();
+      if (result.action === 'opened') toast('已打开安装包，把 DeskFlow Drop 拖进「应用程序」完成更新', 'success');
+      else if (result.action === 'revealed') toast('已打开下载位置', 'success');
+      else if (result.action === 'installing') toast('正在退出并安装更新…', 'success');
+    } catch (error) { toast(error.message, 'error'); }
+  });
+  els.openReleaseButton.addEventListener('click', () => {
+    const url = state.update?.releaseUrl;
+    if (!url) return;
+    api.openExternal(url).catch((error) => toast(error.message, 'error'));
   });
   els.addSshForwardButton.addEventListener('click', () => openSshForwardDialog());
   els.sshForwardDirection.addEventListener('change', updateSshForwardHint);
@@ -948,6 +1100,7 @@ function bindEvents() {
     button.addEventListener('click', () => document.getElementById(button.dataset.close).close());
   });
   document.querySelectorAll('dialog').forEach((dialog) => {
+    if (dialog.hasAttribute('data-no-backdrop-close')) return;
     dialog.addEventListener('click', (event) => {
       if (event.target !== dialog) return;
       const rect = dialog.getBoundingClientRect();
@@ -969,13 +1122,17 @@ async function start() {
     document.body.dataset.platform = state.info.platform;
     selectedPeerId = state.connectedPeer?.peerId || '';
     renderState();
+    renderUpdateState();
+    if (state.update) applyUpdate(state.update);
     if (document.body.dataset.page === 'ssh') renderSsh();
     api.onState((next) => {
       state = next;
       if (!els.connectionDialog.open) selectedPeerId = next.connectedPeer?.peerId || selectedPeerId;
       renderState();
+      if (state.update) applyUpdate(state.update);
     });
     if (api.onSshUpdate) api.onSshUpdate(applySshUpdate);
+    if (api.onUpdate) api.onUpdate(applyUpdate);
   } catch (error) {
     toast(`读取应用状态失败：${error.message}`, 'error');
   }

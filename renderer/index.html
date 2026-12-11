@@ -203,7 +203,7 @@
     </footer>
   </div>
 
-  <dialog class="modal connection-modal" id="connectionDialog" aria-labelledby="connectionTitle">
+  <dialog class="modal connection-modal" id="connectionDialog" data-no-backdrop-close aria-labelledby="connectionTitle">
     <form id="connectionForm" novalidate>
       <div class="modal-header">
         <div>
@@ -271,12 +271,26 @@
       <strong>Windows 防火墙</strong>
       <p>第一次打开时请允许网络访问。若连接失败，检查对方是否允许应用通过专用网络防火墙，并确认 47821、47822 端口没有被占用。</p>
     </div>
+    <section class="update-card">
+      <div class="update-card-head">
+        <div>
+          <strong>DeskFlow Drop <span id="appVersion">—</span></strong>
+          <p id="updateStatusText">更新检查会在后台自动进行。</p>
+        </div>
+        <button class="secondary-button small" id="checkUpdatesButton" type="button">检查更新</button>
+      </div>
+      <div class="metric-track update-track" id="updateProgressTrack" hidden><div class="metric-fill" id="updateProgressFill"></div></div>
+      <div class="update-card-actions" id="updateActions" hidden>
+        <button class="primary-button small" id="installUpdateButton" type="button">安装更新</button>
+        <button class="text-button" id="openReleaseButton" type="button">发布说明</button>
+      </div>
+    </section>
     <div class="modal-actions">
       <button class="primary-button" type="button" data-close="helpDialog">知道了</button>
     </div>
   </dialog>
 
-  <dialog class="modal ssh-host-modal" id="sshHostDialog" aria-labelledby="sshHostDialogTitle">
+  <dialog class="modal ssh-host-modal" id="sshHostDialog" data-no-backdrop-close aria-labelledby="sshHostDialogTitle">
     <form id="sshHostForm" novalidate>
       <div class="modal-header">
         <div>
@@ -329,7 +343,7 @@
     </form>
   </dialog>
 
-  <dialog class="modal ssh-forward-modal" id="sshForwardDialog" aria-labelledby="sshForwardDialogTitle">
+  <dialog class="modal ssh-forward-modal" id="sshForwardDialog" data-no-backdrop-close aria-labelledby="sshForwardDialogTitle">
     <form id="sshForwardForm" novalidate>
       <div class="modal-header">
         <div>
@@ -378,6 +392,28 @@
         <button class="primary-button" id="sshForwardSubmit" type="submit">保存规则</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog class="modal ssh-hostkey-modal" id="sshHostKeyDialog" data-no-backdrop-close aria-labelledby="sshHostKeyTitle">
+    <div class="modal-header">
+      <div>
+        <p class="modal-kicker">安全校验</p>
+        <h2 id="sshHostKeyTitle">主机指纹发生变化</h2>
+      </div>
+      <button class="modal-close" type="button" data-close="sshHostKeyDialog" aria-label="关闭">×</button>
+    </div>
+    <p class="ssh-hostkey-intro" id="sshHostKeyIntro"></p>
+    <div class="ssh-hostkey-details">
+      <div><span>目标主机</span><code id="sshHostKeyTarget">—</code></div>
+      <div id="sshHostKeyJumpRow" hidden><span>跳板机</span><code id="sshHostKeyJump">—</code></div>
+      <div><span>当前指纹</span><code class="ssh-hostkey-fingerprint" id="sshHostKeyFingerprint">未知</code></div>
+    </div>
+    <p class="ssh-hostkey-warning">如果这是你预期的变更（例如服务器重装系统或更换了主机密钥），可以重置指纹后重新连接。若不是你操作的，请先取消并检查网络，这可能是中间人攻击。</p>
+    <p class="form-error" id="sshHostKeyError" role="alert"></p>
+    <div class="modal-actions">
+      <button class="secondary-button" type="button" data-close="sshHostKeyDialog">取消</button>
+      <button class="primary-button" id="sshHostKeyResetButton" type="button">重置指纹并重连</button>
+    </div>
   </dialog>
 
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>

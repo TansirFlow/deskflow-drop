@@ -9,8 +9,12 @@ const {
   buildMonitorArgs,
   buildForwardArgs,
   parseStat,
-  parseMetricsBlock
+  parseMetricsBlock,
+  parseJumpSpec,
+  sshKnownHostKeys,
+  extractHostKeyError
 } = require('../main/ssh-metrics');
+const { SshManager } = require('../main/ssh');
 
 const KEY_FILE = path.join(__dirname, 'ssh.test.js');
 
@@ -140,4 +144,48 @@ test('buildForwardArgs emits -L and -R specifications', () => {
   assert.ok(localArgs.includes('127.0.0.1:8888:127.0.0.1:6006'));
   assert.ok(remoteArgs.includes('-R'));
   assert.ok(remoteArgs.includes('127.0.0.1:8889:127.0.0.1:47822'));
+});
+
+test('parseJumpSpec and sshKnownHostKeys include target and jump entries', () => {
+  assert.deepEqual(parseJumpSpec('me@bastion.example.com:2222'), { username: 'me', host: 'bastion.example.com', port: 2222 });
+  assert.deepEqual(parseJumpSpec('[::1]:22'), { username: '', host: '::1', port: 22 });
+  assert.equal(parseJumpSpec(''), null);
+
+  const host = validateHostInput({ host: 'target.local', port: 2222, authType: 'agent', jump: 'me@bastion.example.com:2222' });
+  const keys = sshKnownHostKeys(host);
+  for (const key of ['target.local', '[target.local]:2222', 'bastion.example.com', '[bastion.example.com]:2222']) {
+    assert.ok(keys.includes(key), `missing key ${key}`);
+  }
+});
+
+test('extractHostKeyError reports changed fingerprints and the offending entry', () => {
+  const knownHosts = [
+    'target.local ssh-ed25519 AAAATARGET',
+    '[bastion.example.com]:2222 ssh-ed25519 AAAABASTION'
+  ].join('\n');
+  const stderr = [
+    '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@',
+    '@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @',
+    '@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@',
+    'The fingerprint for the ED25519 key sent by the remote host is',
+    'SHA256:AbCdEf0123456789+/=.',
+    'Offending ED25519 key in /tmp/ssh_known_hosts:2',
+    'Host key verification failed.'
+  ].join('\n');
+
+  const info = extractHostKeyError(stderr, knownHosts);
+  assert.equal(info.type, 'hostkey');
+  assert.equal(info.changedHost, '[bastion.example.com]:2222');
+  assert.deepEqual(info.fingerprints, ['SHA256:AbCdEf0123456789+/=']);
+  assert.equal(extractHostKeyError('ssh: connect to host x port 1: Connection refused', knownHosts), null);
+});
+
+test('decorateHostKeyInfo tells a jump host change from a target change', () => {
+  const manager = new SshManager({ dataDir: '/tmp' }, { knownHostsPath: '/tmp/ssh_known_hosts_test' });
+  const host = { host: 'target.local', port: 2222, jump: 'me@bastion.example.com:2222' };
+  const jump = manager.decorateHostKeyInfo(host, { type: 'hostkey', changedHost: '[bastion.example.com]:2222' });
+  assert.equal(jump.changedRole, 'jump');
+  const target = manager.decorateHostKeyInfo(host, { type: 'hostkey', changedHost: 'target.local' });
+  assert.equal(target.changedRole, 'target');
+  assert.equal(manager.decorateHostKeyInfo(host, null), null);
 });

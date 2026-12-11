@@ -28,6 +28,13 @@ const artifacts = path.join(root, '.artifacts');
     'case "$args" in',
     '  *"-V"*) echo "OpenSSH_9.9p1" >&2; exit 0 ;;',
     '  *"-p 1 "*) echo "ssh: connect to host 127.0.0.1 port 1: Connection refused" >&2; exit 255 ;;',
+    '  *badkey.local*)',
+    '    echo "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@" >&2',
+    '    echo "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @" >&2',
+    '    echo "The fingerprint for the ED25519 key sent by the remote host is" >&2',
+    '    echo "SHA256:SmokeFingerprint0000000000000000000000000000000000." >&2',
+    '    echo "Host key verification failed." >&2',
+    '    exit 255 ;;',
     '  *"-N "*) sleep 600; exit 0 ;;',
     '  *DFD_OK*) echo "DFD_OK Linux"; exit 0 ;;',
     '  *DFD_BEGIN*)',
@@ -80,9 +87,28 @@ const artifacts = path.join(root, '.artifacts');
       peerText: document.querySelector('#peerList').textContent
     }));
     if (!modal.open || modal.codeLength !== 20) throw new Error('配对弹窗状态不正确');
+    await page.mouse.click(8, 8);
+    await page.waitForTimeout(250);
+    if (!(await page.evaluate(() => document.querySelector('#connectionDialog').open))) {
+      throw new Error('表单弹窗不应因点击遮罩而关闭');
+    }
     await page.evaluate(() => document.querySelector('[data-close="connectionDialog"]').click());
     await page.waitForFunction(() => !document.querySelector('#connectionDialog').open);
     console.log('STEP connection dialog');
+
+    await page.evaluate(() => document.querySelector('#helpButton').click());
+    await page.waitForSelector('#helpDialog[open]');
+    const updateCard = await page.evaluate(() => ({
+      version: document.querySelector('#appVersion').textContent,
+      status: document.querySelector('#updateStatusText').textContent,
+      hasCheck: Boolean(document.querySelector('#checkUpdatesButton'))
+    }));
+    if (!/^v\d/.test(updateCard.version) || !updateCard.hasCheck) {
+      throw new Error(`帮助弹窗缺少版本与更新信息：${JSON.stringify(updateCard)}`);
+    }
+    await page.mouse.click(8, 8);
+    await page.waitForFunction(() => !document.querySelector('#helpDialog').open);
+    console.log('STEP help dialog');
 
     await page.evaluate(() => document.querySelector('[data-page-target="ssh"]').click());
     await page.waitForFunction(() => document.body.dataset.page === 'ssh');
@@ -155,6 +181,35 @@ const artifacts = path.join(root, '.artifacts');
 
     await page.click('#addSshHostButton');
     await page.waitForSelector('#sshHostDialog[open]');
+    await page.fill('#sshHostNameInput', 'Bad Key');
+    await page.fill('#sshHostAddressInput', 'badkey.local');
+    await page.fill('#sshHostPortInput', '22');
+    await page.selectOption('#sshAuthType', 'agent');
+    await page.evaluate(() => document.querySelector('#sshHostForm').requestSubmit());
+    await page.waitForFunction(() => [...document.querySelectorAll('.ssh-host-item')].some((item) => item.textContent.includes('Bad Key')));
+    await page.click('.ssh-host-item:has-text("Bad Key")');
+    await page.click('#sshConnectButton');
+    await page.waitForSelector('#sshHostKeyDialog[open]', { timeout: 15000 });
+    const hostKeyDialog = await page.evaluate(() => ({
+      title: document.querySelector('#sshHostKeyTitle').textContent,
+      target: document.querySelector('#sshHostKeyTarget').textContent,
+      fingerprint: document.querySelector('#sshHostKeyFingerprint').textContent
+    }));
+    if (!hostKeyDialog.title.includes('指纹') || !hostKeyDialog.fingerprint.includes('SHA256:')) {
+      throw new Error(`指纹弹窗内容不正确：${JSON.stringify(hostKeyDialog)}`);
+    }
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-ssh-hostkey.png') });
+    await page.mouse.click(8, 8);
+    await page.waitForTimeout(250);
+    if (!(await page.evaluate(() => document.querySelector('#sshHostKeyDialog').open))) {
+      throw new Error('指纹弹窗不应因点击遮罩而关闭');
+    }
+    await page.evaluate(() => document.querySelector('[data-close="sshHostKeyDialog"]').click());
+    await page.waitForFunction(() => !document.querySelector('#sshHostKeyDialog').open);
+    console.log('STEP host key dialog');
+
+    await page.click('#addSshHostButton');
+    await page.waitForSelector('#sshHostDialog[open]');
     await page.fill('#sshHostNameInput', 'Fake Metrics');
     await page.fill('#sshHostAddressInput', 'fake.local');
     await page.fill('#sshHostPortInput', '22');
@@ -209,7 +264,7 @@ const artifacts = path.join(root, '.artifacts');
     }
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show());
     console.log('STEP tray behaviour');
-    console.log(JSON.stringify({ ok: true, platform: initial.info.platform, peers: initial.peers.length, modal, sshView, sshDialog, savedHost, forwardText, connectionError, metrics, windowAfterMinimize, windowAfterClose, errors }, null, 2));
+    console.log(JSON.stringify({ ok: true, platform: initial.info.platform, peers: initial.peers.length, modal, updateCard, sshView, sshDialog, savedHost, forwardText, connectionError, hostKeyDialog, metrics, windowAfterMinimize, windowAfterClose, errors }, null, 2));
   } finally {
     await app.close();
   }

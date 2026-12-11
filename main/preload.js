@@ -26,6 +26,9 @@ contextBridge.exposeInMainWorld('deskflow', {
   startSshForward: (ruleId) => ipcRenderer.invoke('ssh:forward:start', ruleId),
   stopSshForward: (ruleId) => ipcRenderer.invoke('ssh:forward:stop', ruleId),
   resetSshHostKey: (hostId) => ipcRenderer.invoke('ssh:known-hosts:reset', hostId),
+  checkUpdates: () => ipcRenderer.invoke('update:check'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   dragOut: (ids) => ipcRenderer.sendSync('transfers:drag-out', ids),
   pathForFile: (file) => webUtils.getPathForFile(file),
   onState: (callback) => {
@@ -37,5 +40,10 @@ contextBridge.exposeInMainWorld('deskflow', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('ssh:update', listener);
     return () => ipcRenderer.removeListener('ssh:update', listener);
+  },
+  onUpdate: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('update:state', listener);
+    return () => ipcRenderer.removeListener('update:state', listener);
   }
 });

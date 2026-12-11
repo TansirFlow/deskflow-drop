@@ -5,9 +5,11 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { spawn } = require('node:child_process');
 const { ConfigStore } = require('./config');
 const { NetworkService } = require('./network');
 const { SshManager } = require('./ssh');
+const { Updater } = require('./updater');
 
 const DATA_DIR = process.env.DESKFLOW_DATA_DIR || path.join(app.getPath('userData'));
 app.setPath('userData', DATA_DIR);
@@ -19,6 +21,7 @@ let trayHintShown = false;
 let store;
 let network;
 let ssh;
+let updater;
 let connectedPeer = null;
 let connecting = false;
 const transfers = new Map();
@@ -32,6 +35,8 @@ function snapshot() {
     connectedPeer,
     connecting,
     transfers: [...transfers.values()].sort((a, b) => b.startedAt - a.startedAt).slice(0, 60),
+    appVersion: app.getVersion(),
+    update: updater?.snapshot() || null,
     sshAvailable: ssh?.available || false,
     sshHosts: ssh?.listHosts() || [],
     sshForwards: ssh?.listForwards() || []
@@ -153,6 +158,38 @@ function createTray() {
   tray.on('right-click', () => tray.popUpContextMenu(buildTrayMenu()));
 }
 
+async function installUpdate() {
+  const info = updater?.snapshot();
+  if (!info || info.status !== 'ready' || !info.filePath) throw new Error('没有已下载的更新');
+  if (process.platform === 'win32') {
+    // NSIS one-click installer: run silently after this process exits, then it relaunches the app.
+    const scriptPath = path.join(os.tmpdir(), `deskflow-drop-update-${info.version || 'latest'}.cmd`);
+    const script = [
+      '@echo off',
+      ':wait',
+      `tasklist /FI "PID eq ${process.pid}" 2>nul | find "${process.pid}" >nul`,
+      'if not errorlevel 1 (',
+      '  ping -n 2 127.0.0.1 >nul',
+      '  goto wait',
+      ')',
+      `start "" "${info.filePath}" /S`,
+      'del "%~f0"'
+    ].join('\r\n');
+    await fs.writeFile(scriptPath, script, 'utf8');
+    spawn('cmd.exe', ['/c', scriptPath], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    quitting = true;
+    app.quit();
+    return { action: 'installing' };
+  }
+  if (process.platform === 'darwin') {
+    const error = await shell.openPath(info.filePath);
+    if (error) throw new Error(error);
+    return { action: 'opened' };
+  }
+  shell.showItemInFolder(info.filePath);
+  return { action: 'revealed' };
+}
+
 function registerIpc() {
   ipcMain.handle('state:get', () => snapshot());
   ipcMain.handle('app:minimize', () => hideToTray());
@@ -264,6 +301,16 @@ function registerIpc() {
   ipcMain.handle('ssh:forward:start', (_event, ruleId) => ssh.startForward(ruleId));
   ipcMain.handle('ssh:forward:stop', (_event, ruleId) => ssh.stopForward(ruleId));
   ipcMain.handle('ssh:known-hosts:reset', (_event, hostId) => ssh.resetKnownHost(hostId));
+  ipcMain.handle('update:check', () => {
+    updater.check().catch(() => {});
+    return updater.snapshot();
+  });
+  ipcMain.handle('update:install', () => installUpdate());
+  ipcMain.handle('app:open-external', (_event, url) => {
+    const text = String(url || '');
+    if (!/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/?/i.test(text)) throw new Error('不允许的链接');
+    return shell.openExternal(text);
+  });
   ipcMain.on('transfers:drag-out', (event, ids) => {
     if (!Array.isArray(ids)) return event.returnValue = false;
     const items = ids.map((id) => transfers.get(id)).filter((item) => item?.status === 'complete' && item.direction === 'received' && item.savedPath).map((item) => ({ file: item.savedPath }));
@@ -279,6 +326,14 @@ app.on('ready', async () => {
     return;
   }
   store = new ConfigStore(DATA_DIR);
+  updater = new Updater({
+    currentVersion: app.getVersion(),
+    downloadDir: process.env.DESKFLOW_UPDATE_DIR || path.join(DATA_DIR, 'updates')
+  });
+  updater.on('update', (payload) => {
+    if (window && !window.isDestroyed()) window.webContents.send('update:state', payload);
+  });
+  if (app.isPackaged) updater.start();
   ssh = new SshManager(store);
   ssh.on('update', (payload) => {
     if (window && !window.isDestroyed()) window.webContents.send('ssh:update', payload);
@@ -325,5 +380,5 @@ app.on('ready', async () => {
 app.on('second-instance', () => showWindow());
 
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { quitting = true; ssh?.stopAll(); network?.stop(); });
+app.on('before-quit', () => { quitting = true; updater?.stop(); ssh?.stopAll(); network?.stop(); });
 app.on('activate', () => showWindow());

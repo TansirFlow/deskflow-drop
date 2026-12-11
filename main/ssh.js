@@ -12,7 +12,11 @@ const {
   buildMonitorArgs,
   buildTestArgs,
   buildForwardArgs,
-  parseMetricsBlock
+  parseMetricsBlock,
+  parseJumpSpec,
+  normalizeKnownHostKey,
+  sshKnownHostKeys,
+  extractHostKeyError
 } = require('./ssh-metrics');
 
 const RETRY_DELAYS = [2000, 4000, 8000, 16000, 30000];
@@ -87,6 +91,7 @@ class SshManager extends EventEmitter {
       ...host,
       status: conn?.status || 'offline',
       error: conn?.error || '',
+      errorInfo: this.decorateHostKeyInfo(host, conn?.errorInfo),
       metrics: conn?.metrics || null,
       connectedAt: conn?.connectedAt || null
     };
@@ -99,10 +104,27 @@ class SshManager extends EventEmitter {
         ...host,
         status: conn?.status || 'offline',
         error: conn?.error || '',
+        errorInfo: this.decorateHostKeyInfo(host, conn?.errorInfo),
         metrics: conn?.metrics || null,
         connectedAt: conn?.connectedAt || null
       };
     });
+  }
+
+  // Attach which machine (target or jump host) changed its key, so the UI can say so plainly.
+  decorateHostKeyInfo(host, info) {
+    if (!info || info.type !== 'hostkey') return null;
+    const stripped = (value) => String(value || '').replace(/^\[|\]$/g, '').toLowerCase();
+    const jump = parseJumpSpec(host.jump);
+    let changedRole = '';
+    if (info.changedHost) {
+      const changed = normalizeKnownHostKey(info.changedHost);
+      if (jump && changed.host === stripped(jump.host) && changed.port === jump.port) changedRole = 'jump';
+      else if (changed.host === stripped(host.host) && changed.port === Number(host.port)) changedRole = 'target';
+      else if (jump && changed.host === stripped(jump.host)) changedRole = 'jump';
+      else if (changed.host === stripped(host.host)) changedRole = 'target';
+    }
+    return { ...info, changedRole };
   }
 
   forwardState(ruleId) {
@@ -183,6 +205,7 @@ class SshManager extends EventEmitter {
       attempt: 0,
       intentional: false,
       failureHandled: false,
+      errorInfo: null,
       retryTimer: null,
       firstFrameTimer: null,
       stderr: '',
@@ -202,6 +225,7 @@ class SshManager extends EventEmitter {
     conn.block = [];
     conn.stderr = '';
     conn.failureHandled = false;
+    conn.errorInfo = null;
     conn.error = conn.attempt ? `连接中断，正在重连（第 ${conn.attempt} 次）…` : '';
 
     let child;
@@ -229,7 +253,9 @@ class SshManager extends EventEmitter {
       clearTimeout(conn.firstFrameTimer);
       if (conn.child === child) conn.child = null;
       if (conn.intentional || this.stopped) return;
-      this.failConnection(conn, this.describeError(conn.stderr || `ssh 已退出（${code ?? signal}）`));
+      const stderr = conn.stderr;
+      conn.errorInfo = this.hostKeyInfo(stderr);
+      this.failConnection(conn, this.describeError(stderr || `ssh 已退出（${code ?? signal}）`));
     });
     conn.firstFrameTimer = setTimeout(() => {
       if (conn.metrics || !conn.child) return;
@@ -257,6 +283,7 @@ class SshManager extends EventEmitter {
         conn.status = 'online';
         conn.attempt = 0;
         conn.error = '';
+        conn.errorInfo = null;
         conn.failureHandled = false;
         conn.connectedAt = conn.connectedAt || Date.now();
         clearTimeout(conn.firstFrameTimer);
@@ -317,6 +344,16 @@ class SshManager extends EventEmitter {
     }
     if (/Connection refused/i.test(value)) return '连接被拒绝，请检查 SSH 端口。';
     return value.split('\n').map((line) => line.trim()).filter(Boolean).slice(-3).join(' ').slice(0, 300) || 'SSH 连接失败';
+  }
+
+  hostKeyInfo(stderr) {
+    try {
+      let knownHosts = '';
+      try { knownHosts = fs.readFileSync(this.knownHostsPath, 'utf8'); } catch {}
+      return extractHostKeyError(stderr, knownHosts);
+    } catch {
+      return null;
+    }
   }
 
   disconnect(hostId) {
@@ -548,7 +585,7 @@ class SshManager extends EventEmitter {
   }
 
   removeKnownHostEntries(host, options = {}) {
-    const keys = new Set([host.host, `[${host.host}]:${host.port}`]);
+    const keys = new Set(sshKnownHostKeys(host));
     let content = '';
     try {
       content = fs.readFileSync(this.knownHostsPath, 'utf8');
