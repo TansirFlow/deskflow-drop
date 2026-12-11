@@ -12,7 +12,8 @@ const {
   parseMetricsBlock,
   parseJumpSpec,
   sshKnownHostKeys,
-  extractHostKeyError
+  extractHostKeyError,
+  buildProxyCommand
 } = require('../main/ssh-metrics');
 const { SshManager } = require('../main/ssh');
 
@@ -56,12 +57,29 @@ test('parseMetricsBlock marks non-Linux hosts unsupported', () => {
   assert.equal(block.metrics.supported, false);
 });
 
-test('buildMonitorArgs emits -J for a jump host', () => {
+test('buildMonitorArgs routes jump hosts through a ProxyCommand', () => {
   const host = validateHostInput({ host: 'target', authType: 'agent', jump: 'me@bastion.example.com:2222' });
-  assert.equal(host.jump, 'me@bastion.example.com:2222');
   const args = buildMonitorArgs(host, '/tmp/known_hosts');
-  assert.equal(args[args.indexOf('-J') + 1], 'me@bastion.example.com:2222');
-  assert.equal(host.jump, 'me@bastion.example.com:2222');
+  assert.ok(!args.includes('-J'), 'jump must not use -J: it would bypass the app known_hosts');
+  const proxy = args.find((item) => item.startsWith('ProxyCommand='));
+  assert.ok(proxy, 'missing ProxyCommand');
+  assert.ok(proxy.includes('UserKnownHostsFile=/tmp/known_hosts'));
+  const spaced = buildProxyCommand(host, '/tmp/known hosts');
+  assert.ok(spaced.includes('UserKnownHostsFile="/tmp/known hosts"'));
+  assert.ok(proxy.includes('StrictHostKeyChecking=accept-new'));
+  assert.ok(proxy.includes('HashKnownHosts=no'));
+  assert.ok(proxy.includes('BatchMode=yes'));
+  assert.ok(proxy.includes('-W "[%h]:%p"'));
+  assert.ok(proxy.includes('-l me'));
+  assert.ok(proxy.includes('-p 2222'));
+  assert.ok(proxy.endsWith('bastion.example.com'));
+
+  const plain = validateHostInput({ host: 'target', authType: 'agent', jump: '' });
+  assert.equal(buildMonitorArgs(plain, '/tmp/known_hosts').find((item) => item.startsWith('ProxyCommand=')), undefined);
+
+  const noUser = validateHostInput({ host: 'target', authType: 'agent', jump: 'bastion.local' });
+  const noUserProxy = buildMonitorArgs(noUser, '/tmp/kh').find((item) => item.startsWith('ProxyCommand='));
+  assert.ok(!noUserProxy.includes('-l'), 'jump without a user must not force -l');
 
   assert.equal(validateHostInput({ host: 'target', authType: 'agent', jump: '' }).jump, '');
   assert.equal(validateHostInput({ host: 'target', authType: 'agent', jump: '[::1]:22' }).jump, '[::1]:22');

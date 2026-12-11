@@ -318,7 +318,7 @@
         <label class="ssh-field">跳板机（可选）
           <input id="sshHostJumpInput" type="text" placeholder="user@jump.example.com:22" autocomplete="off" spellcheck="false">
         </label>
-        <p class="ssh-field-hint">经跳板机连接时，跳板机使用自己的 ssh-agent、默认密钥或 ~/.ssh/config 配置。</p>
+        <p class="ssh-field-hint">经跳板机连接时，跳板机使用自己的 ssh-agent、默认密钥或 ~/.ssh/config 配置认证；主机指纹同样记录在应用内。</p>
         <label class="ssh-field">认证方式
           <select id="sshAuthType">
             <option value="key">私钥文件</option>

@@ -185,6 +185,30 @@ function sshDestination(host) {
   return host.username ? `${host.username}@${host.host}` : host.host;
 }
 
+// -J does not pass our -o options (known_hosts, accept-new, BatchMode) to the jump
+// connection, so the jump host would be verified against the user's own ~/.ssh/known_hosts
+// and could never be fixed by resetting the app's fingerprint entry. Build an explicit
+// ProxyCommand instead so the jump connection uses the same app-scoped rules.
+function buildProxyCommand(host, knownHostsPath) {
+  const jump = parseJumpSpec(host.jump);
+  if (!jump) return '';
+  // Quote only when needed: Windows' cmd.exe and non-space paths make literal quotes riskier.
+  const knownHostsValue = /\s/.test(knownHostsPath) ? `"${knownHostsPath}"` : knownHostsPath;
+  const parts = [
+    'ssh',
+    '-o', 'BatchMode=yes',
+    '-o', 'ConnectTimeout=10',
+    '-o', 'StrictHostKeyChecking=accept-new',
+    '-o', `UserKnownHostsFile=${knownHostsValue}`,
+    '-o', 'HashKnownHosts=no',
+    '-W', '"[%h]:%p"'
+  ];
+  if (jump.username) parts.push('-l', jump.username);
+  if (jump.port !== 22) parts.push('-p', String(jump.port));
+  parts.push(jump.host);
+  return parts.join(' ');
+}
+
 function buildBaseSshArgs(host, knownHostsPath) {
   if (!knownHostsPath) throw new Error('缺少 known_hosts 路径');
   const args = [
@@ -197,7 +221,7 @@ function buildBaseSshArgs(host, knownHostsPath) {
     '-o', 'ServerAliveCountMax=3',
     '-p', String(host.port)
   ];
-  if (host.jump) args.push('-J', host.jump);
+  if (host.jump) args.push('-o', `ProxyCommand=${buildProxyCommand(host, knownHostsPath)}`);
   if (host.authType === 'key') {
     args.push('-i', expandHome(host.keyPath), '-o', 'IdentitiesOnly=yes');
   }
@@ -345,6 +369,7 @@ module.exports = {
   validateHostInput,
   validateForwardInput,
   buildBaseSshArgs,
+  buildProxyCommand,
   buildMonitorArgs,
   buildTestArgs,
   buildForwardArgs,
