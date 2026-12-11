@@ -105,6 +105,10 @@ const els = {
   updateActions: $('#updateActions'),
   installUpdateButton: $('#installUpdateButton'),
   openReleaseButton: $('#openReleaseButton'),
+  updateProxySelect: $('#updateProxySelect'),
+  updateProxyInput: $('#updateProxyInput'),
+  saveUpdateProxyButton: $('#saveUpdateProxyButton'),
+  updateProxyHint: $('#updateProxyHint'),
   notesInput: $('#notesInput'),
   notesStatus: $('#notesStatus'),
   notesMeta: $('#notesMeta'),
@@ -713,7 +717,8 @@ function renderUpdateState() {
   else if (status === 'available') text = `发现新版本 v${info.version}，即将开始下载…`;
   else if (status === 'downloading') {
     const total = info.totalBytes ? formatBytes(info.totalBytes) : '未知大小';
-    text = `正在下载 v${info.version}… ${info.progress || 0}%（${formatBytes(info.downloadedBytes)} / ${total}）`;
+    const speed = info.speed ? ` · ${formatBytes(info.speed)}/s` : '';
+    text = `正在下载 v${info.version}… ${info.progress || 0}%（${formatBytes(info.downloadedBytes)} / ${total}${speed}）`;
   } else if (status === 'ready') {
     const verified = info.verified ? '，SHA-256 已校验' : '';
     const action = platform === 'win32'
@@ -734,6 +739,29 @@ function renderUpdateState() {
   els.installUpdateButton.textContent = platform === 'win32' ? '退出并安装' : platform === 'darwin' ? '打开安装包' : '打开所在位置';
   els.openReleaseButton.hidden = !info?.releaseUrl;
   els.updateActions.hidden = !ready && !info?.releaseUrl;
+  syncUpdateProxyControls();
+}
+
+function syncUpdateProxyControls() {
+  const proxy = state.update?.proxy || '';
+  if (document.activeElement === els.updateProxyInput) return;
+  if (proxy === 'direct') {
+    els.updateProxySelect.value = 'direct';
+    els.updateProxyInput.hidden = true;
+    els.saveUpdateProxyButton.hidden = true;
+    els.updateProxyHint.hidden = true;
+  } else if (proxy) {
+    els.updateProxySelect.value = 'custom';
+    els.updateProxyInput.value = proxy;
+    els.updateProxyInput.hidden = false;
+    els.saveUpdateProxyButton.hidden = false;
+    els.updateProxyHint.hidden = false;
+  } else {
+    els.updateProxySelect.value = '';
+    els.updateProxyInput.hidden = true;
+    els.saveUpdateProxyButton.hidden = true;
+    els.updateProxyHint.hidden = true;
+  }
 }
 
 function applyUpdate(update) {
@@ -1025,6 +1053,30 @@ function bindEvents() {
     const url = state.update?.releaseUrl;
     if (!url) return;
     api.openExternal(url).catch((error) => toast(error.message, 'error'));
+  });
+  els.updateProxySelect.addEventListener('change', async () => {
+    const value = els.updateProxySelect.value;
+    if (value === 'custom') {
+      els.updateProxyInput.hidden = false;
+      els.saveUpdateProxyButton.hidden = false;
+      els.updateProxyHint.hidden = false;
+      els.updateProxyInput.focus();
+      return;
+    }
+    try {
+      await api.saveUpdateProxy(value === 'direct' ? 'direct' : '');
+      toast(value === 'direct' ? '下载代理：直连' : '下载代理：跟随系统', 'success');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
+  els.saveUpdateProxyButton.addEventListener('click', async () => {
+    try {
+      await api.saveUpdateProxy(els.updateProxyInput.value.trim());
+      toast('代理已保存，下次检查更新生效', 'success');
+    } catch (error) {
+      toast(error.message, 'error');
+    }
   });
   els.notesInput.addEventListener('input', () => {
     updateNotesMeta();

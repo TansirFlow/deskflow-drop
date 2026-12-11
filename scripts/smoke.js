@@ -101,11 +101,18 @@ const artifacts = path.join(root, '.artifacts');
     const updateCard = await page.evaluate(() => ({
       version: document.querySelector('#appVersion').textContent,
       status: document.querySelector('#updateStatusText').textContent,
-      hasCheck: Boolean(document.querySelector('#checkUpdatesButton'))
+      hasCheck: Boolean(document.querySelector('#checkUpdatesButton')),
+      proxyMode: document.querySelector('#updateProxySelect').value
     }));
-    if (!/^v\d/.test(updateCard.version) || !updateCard.hasCheck) {
+    if (!/^v\d/.test(updateCard.version) || !updateCard.hasCheck || updateCard.proxyMode !== '') {
       throw new Error(`帮助弹窗缺少版本与更新信息：${JSON.stringify(updateCard)}`);
     }
+    await page.selectOption('#updateProxySelect', 'custom');
+    await page.fill('#updateProxyInput', 'http://127.0.0.1:10808');
+    await page.click('#saveUpdateProxyButton');
+    await page.waitForFunction(async () => (await window.deskflow.getState()).update?.proxy === 'http://127.0.0.1:10808');
+    await page.selectOption('#updateProxySelect', '');
+    await page.waitForFunction(async () => ((await window.deskflow.getState()).update?.proxy || '') === '');
     await page.mouse.click(8, 8);
     await page.waitForFunction(() => !document.querySelector('#helpDialog').open);
     console.log('STEP help dialog');

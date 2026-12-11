@@ -30,6 +30,7 @@ contextBridge.exposeInMainWorld('deskflow', {
   saveNotes: (text) => ipcRenderer.invoke('notes:save', text),
   checkUpdates: () => ipcRenderer.invoke('update:check'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
+  saveUpdateProxy: (value) => ipcRenderer.invoke('update:proxy:save', value),
   openExternal: (url) => ipcRenderer.invoke('app:open-external', url),
   dragOut: (ids) => ipcRenderer.sendSync('transfers:drag-out', ids),
   pathForFile: (file) => webUtils.getPathForFile(file),

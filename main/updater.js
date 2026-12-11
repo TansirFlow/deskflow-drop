@@ -88,21 +88,29 @@ function assetUrl(repo, tag, name) {
   return `https://github.com/${repo}/releases/download/${encodeURIComponent(tag)}/${encodeURIComponent(name)}`;
 }
 
-// Uses Electron's network stack so the system proxy settings apply.
-function electronRequest(url) {
+// '' / 'system' = follow the OS proxy settings; 'direct' = no proxy;
+// otherwise an explicit http(s):// or socks5:// proxy for slow networks.
+function normalizeProxy(value) {
+  const text = String(value || '').trim();
+  if (!text || text === 'system') return { mode: 'system' };
+  if (text === 'direct') return { mode: 'direct' };
+  const match = text.match(/^(https?|socks5h?):\/\/([A-Za-z0-9.-]+|\[[0-9a-fA-F:.]+\]):(\d{1,5})$/);
+  if (!match) throw new Error('代理格式应为 http://host:port 或 socks5://host:port');
+  const port = Number(match[3]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('代理端口无效');
+  const scheme = match[1].toLowerCase().replace(/^socks5h$/, 'socks5');
+  return { proxyRules: `${scheme}://${match[2]}:${port}`, proxyBypassRules: '<local>' };
+}
+
+// Uses Electron's network stack with a dedicated session so the proxy choice
+// (system / direct / manual) applies deterministically to update traffic.
+async function electronRequest(url, proxy) {
+  const { net, session } = require('electron');
+  if (!net || typeof net.request !== 'function') throw new Error('当前环境不支持网络请求');
+  const ses = session.fromPartition('deskflow-drop-update');
+  await ses.setProxy(normalizeProxy(proxy));
   return new Promise((resolve, reject) => {
-    let net;
-    try {
-      ({ net } = require('electron'));
-    } catch (error) {
-      reject(error);
-      return;
-    }
-    if (!net || typeof net.request !== 'function') {
-      reject(new Error('当前环境不支持网络请求'));
-      return;
-    }
-    const request = net.request({ url, redirect: 'follow' });
+    const request = net.request({ url, redirect: 'follow', session: ses });
     request.setHeader('User-Agent', 'DeskFlow-Drop-Updater');
     request.once('response', (response) => {
       if (response.statusCode >= 400) {
@@ -142,12 +150,12 @@ function readStream(stream, limit = TEXT_LIMIT) {
   });
 }
 
-async function requestText(url) {
-  return readStream(await electronRequest(url));
+async function requestText(url, proxy) {
+  return readStream(await electronRequest(url, proxy));
 }
 
-async function downloadFile(url, dest, onProgress) {
-  const response = await electronRequest(url);
+async function downloadFile(url, dest, onProgress, proxy) {
+  const response = await electronRequest(url, proxy);
   const total = Number(response.headers['content-length'] || 0) || 0;
   await fsp.mkdir(path.dirname(dest), { recursive: true });
   const part = `${dest}.part`;
@@ -176,6 +184,7 @@ class Updater extends EventEmitter {
     this.downloadDir = options.downloadDir || path.join(os.tmpdir(), 'deskflow-drop-updates');
     this.requestText = options.requestText || requestText;
     this.downloadFile = options.downloadFile || downloadFile;
+    this.proxy = String(options.proxy || '');
     this.timer = null;
     this.startTimer = null;
     this.pending = null;
@@ -188,11 +197,19 @@ class Updater extends EventEmitter {
       filePath: '',
       verified: false,
       progress: 0,
+      speed: 0,
       downloadedBytes: 0,
       totalBytes: 0,
+      proxy: this.proxy,
       error: '',
       checkedAt: 0
     };
+  }
+
+  setProxy(value) {
+    const text = String(value || '').trim();
+    this.proxy = text;
+    this.patch({ proxy: text });
   }
 
   snapshot() {
@@ -238,7 +255,7 @@ class Updater extends EventEmitter {
 
   async runCheck({ download }) {
     this.patch({ status: 'checking', error: '', progress: 0, checkedAt: Date.now() });
-    const raw = await this.requestText(`https://api.github.com/repos/${this.repo}/releases/latest`);
+    const raw = await this.requestText(`https://api.github.com/repos/${this.repo}/releases/latest`, this.proxy);
     const release = JSON.parse(raw);
     if (!release || release.draft) {
       this.patch({ status: 'up-to-date', version: this.currentVersion, checkedAt: Date.now() });
@@ -279,6 +296,7 @@ class Updater extends EventEmitter {
       filePath: '',
       verified: false,
       progress: 0,
+      speed: 0,
       downloadedBytes: 0,
       totalBytes: Number(asset.size) || 0
     });
@@ -286,7 +304,7 @@ class Updater extends EventEmitter {
     let expected = '';
     if (sumsAsset) {
       try {
-        const text = await this.requestText(assetUrl(this.repo, tag, sumsAsset.name));
+        const text = await this.requestText(assetUrl(this.repo, tag, sumsAsset.name), this.proxy);
         expected = parseChecksums(text).get(asset.name) || '';
       } catch {}
     }
@@ -298,13 +316,22 @@ class Updater extends EventEmitter {
     }
     if (!cached) {
       let lastPercent = -1;
+      let lastAt = Date.now();
+      let lastBytes = 0;
       await this.downloadFile(assetUrl(this.repo, tag, asset.name), dest, (received, total) => {
         const totalBytes = total || Number(asset.size) || 0;
         const percent = totalBytes ? Math.min(99, Math.round((received / totalBytes) * 100)) : 0;
+        const now = Date.now();
+        const elapsed = (now - lastAt) / 1000;
+        if (elapsed >= 0.8) {
+          this.patch({ speed: Math.max(0, Math.round((received - lastBytes) / elapsed)) });
+          lastAt = now;
+          lastBytes = received;
+        }
         if (percent === lastPercent) return;
         lastPercent = percent;
         this.patch({ downloadedBytes: received, totalBytes, progress: percent });
-      });
+      }, this.proxy);
     }
     const finalBytes = fileSize(dest);
     if (finalBytes > 0) {
@@ -345,5 +372,6 @@ module.exports = {
   isNewer,
   pickAsset,
   parseChecksums,
+  normalizeProxy,
   assetUrl
 };

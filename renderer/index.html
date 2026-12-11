@@ -300,6 +300,17 @@
         <button class="secondary-button small" id="checkUpdatesButton" type="button">检查更新</button>
       </div>
       <div class="metric-track update-track" id="updateProgressTrack" hidden><div class="metric-fill" id="updateProgressFill"></div></div>
+      <div class="update-proxy-row">
+        <label for="updateProxySelect">下载代理</label>
+        <select id="updateProxySelect">
+          <option value="">跟随系统</option>
+          <option value="direct">直连</option>
+          <option value="custom">手动</option>
+        </select>
+        <input id="updateProxyInput" type="text" placeholder="http://127.0.0.1:10808" autocomplete="off" spellcheck="false" hidden>
+        <button class="secondary-button small" id="saveUpdateProxyButton" type="button" hidden>保存</button>
+      </div>
+      <p class="update-proxy-hint" id="updateProxyHint" hidden>支持 http:// 和 socks5:// 地址，保存后对下次检查生效。下载慢时通常换成代理会更快。</p>
       <div class="update-card-actions" id="updateActions" hidden>
         <button class="primary-button small" id="installUpdateButton" type="button">安装更新</button>
         <button class="text-button" id="openReleaseButton" type="button">发布说明</button>

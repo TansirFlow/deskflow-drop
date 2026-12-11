@@ -9,7 +9,7 @@ const { spawn } = require('node:child_process');
 const { ConfigStore } = require('./config');
 const { NetworkService } = require('./network');
 const { SshManager } = require('./ssh');
-const { Updater } = require('./updater');
+const { Updater, normalizeProxy } = require('./updater');
 
 const DATA_DIR = process.env.DESKFLOW_DATA_DIR || path.join(app.getPath('userData'));
 app.setPath('userData', DATA_DIR);
@@ -313,6 +313,13 @@ function registerIpc() {
     return updater.snapshot();
   });
   ipcMain.handle('update:install', () => installUpdate());
+  ipcMain.handle('update:proxy:save', (_event, value) => {
+    const text = String(value ?? '').trim();
+    normalizeProxy(text);
+    store.update({ updateProxy: text });
+    updater.setProxy(text);
+    return text;
+  });
   ipcMain.handle('app:open-external', (_event, url) => {
     const text = String(url || '');
     if (!/^https:\/\/github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/?/i.test(text)) throw new Error('不允许的链接');
@@ -335,7 +342,8 @@ app.on('ready', async () => {
   store = new ConfigStore(DATA_DIR);
   updater = new Updater({
     currentVersion: app.getVersion(),
-    downloadDir: process.env.DESKFLOW_UPDATE_DIR || path.join(DATA_DIR, 'updates')
+    downloadDir: process.env.DESKFLOW_UPDATE_DIR || path.join(DATA_DIR, 'updates'),
+    proxy: store.config.updateProxy || ''
   });
   updater.on('update', (payload) => {
     if (window && !window.isDestroyed()) window.webContents.send('update:state', payload);

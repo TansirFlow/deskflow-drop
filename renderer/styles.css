@@ -454,6 +454,14 @@ select { width: 100%; height: 38px; padding: 0 10px; border: 1px solid var(--lin
 .update-card-head strong { font-size: 12px; }
 .update-card-head p { margin: 4px 0 0; color: var(--muted); font-size: 10.5px; line-height: 1.6; }
 .update-track { height: 6px; }
+.update-proxy-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; color: var(--muted); font-size: 10.5px; }
+.update-proxy-row select { height: 28px; padding: 0 8px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); color: var(--ink); font-size: 10.5px; }
+.update-proxy-row input { height: 28px; flex: 1; min-width: 0; font-size: 10.5px; }
+.update-proxy-row input[hidden] { display: none; }
+.update-proxy-row .secondary-button { height: 28px; }
+.update-proxy-row button[hidden] { display: none; }
+.update-proxy-hint { margin: 6px 0 0; color: var(--muted); font-size: 9.5px; line-height: 1.5; }
+.update-proxy-hint[hidden] { display: none; }
 .update-card-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; margin-top: 10px; }
 .update-card-actions[hidden] { display: none; }
 

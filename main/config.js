@@ -19,6 +19,7 @@ function defaultConfig(dataDir) {
     udpPort: 47821,
     pairing: null,
     notes: '',
+    updateProxy: '',
     sshHosts: [],
     sshForwards: []
   };

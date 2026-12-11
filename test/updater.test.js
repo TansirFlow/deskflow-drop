@@ -12,7 +12,8 @@ const {
   compareVersions,
   isNewer,
   pickAsset,
-  parseChecksums
+  parseChecksums,
+  normalizeProxy
 } = require('../main/updater');
 
 const runtimeRoot = path.join(__dirname, '..', '.runtime');
@@ -96,6 +97,23 @@ test('parseChecksums reads sha256sums lines', () => {
   assert.equal(map.get('DeskFlow-Drop-Setup-1.3.0-x64.exe'), hash);
   assert.equal(map.get(ASSET_NAME), 'b'.repeat(64));
   assert.equal(map.size, 2);
+});
+
+test('normalizeProxy maps modes and validates proxy URLs', () => {
+  assert.deepEqual(normalizeProxy(''), { mode: 'system' });
+  assert.deepEqual(normalizeProxy('system'), { mode: 'system' });
+  assert.deepEqual(normalizeProxy('direct'), { mode: 'direct' });
+  assert.deepEqual(normalizeProxy('http://127.0.0.1:10808'), {
+    proxyRules: 'http://127.0.0.1:10808',
+    proxyBypassRules: '<local>'
+  });
+  assert.deepEqual(normalizeProxy('socks5h://127.0.0.1:1080'), {
+    proxyRules: 'socks5://127.0.0.1:1080',
+    proxyBypassRules: '<local>'
+  });
+  assert.throws(() => normalizeProxy('127.0.0.1:10808'), /代理格式/);
+  assert.throws(() => normalizeProxy('http://host'), /代理格式/);
+  assert.throws(() => normalizeProxy('http://host:99999'), /代理端口/);
 });
 
 test('updater downloads and verifies a newer release', async () => {
