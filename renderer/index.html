@@ -39,6 +39,7 @@
     <nav class="page-nav" aria-label="功能切换">
       <button class="page-tab is-active" type="button" data-page-target="transfer">文件传输</button>
       <button class="page-tab" type="button" data-page-target="ssh">SSH 管理</button>
+      <button class="page-tab" type="button" data-page-target="notes">记事本</button>
     </nav>
 
     <main class="main-content">
@@ -193,6 +194,25 @@
               <div class="ssh-forward-list" id="sshForwardList"></div>
             </section>
           </div>
+        </div>
+      </section>
+
+      <section class="notes-page" aria-labelledby="notesTitle">
+        <div class="notes-head">
+          <div>
+            <p class="intro-label">Quick notes</p>
+            <h1 id="notesTitle">快捷记事本</h1>
+          </div>
+          <div class="notes-actions">
+            <span class="notes-status" id="notesStatus">自动保存</span>
+            <button class="secondary-button small" id="copyNotesButton" type="button">复制全部</button>
+            <button class="text-button danger-text" id="clearNotesButton" type="button">清空</button>
+          </div>
+        </div>
+        <textarea class="notes-input" id="notesInput" placeholder="随手记点什么，内容只保存在这台电脑上。" spellcheck="false"></textarea>
+        <div class="notes-foot">
+          <span id="notesMeta">0 字符</span>
+          <span>重启或更新应用后内容仍会保留</span>
         </div>
       </section>
     </main>

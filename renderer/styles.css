@@ -313,6 +313,19 @@ body[data-page="ssh"] .workspace,
 body[data-page="ssh"] .transfers { display: none; }
 .ssh-page { display: none; grid-template-columns: 250px minmax(0, 1fr); gap: 24px; min-height: 100%; }
 body[data-page="ssh"] .ssh-page { display: grid; }
+body[data-page="notes"] .workspace,
+body[data-page="notes"] .transfers,
+body[data-page="notes"] .ssh-page { display: none; }
+.notes-page { display: none; grid-template-rows: auto minmax(0, 1fr) auto; gap: 14px; min-height: 100%; }
+body[data-page="notes"] .notes-page { display: grid; }
+.notes-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; }
+.notes-head h1 { margin: 0; font-size: 30px; letter-spacing: -1.2px; }
+.notes-actions { display: flex; align-items: center; gap: 10px; }
+.notes-status { color: var(--muted); font-size: 10px; }
+.notes-input { width: 100%; min-height: 320px; padding: 16px 18px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--paper); color: var(--ink); font-family: "SFMono-Regular", Consolas, "Microsoft YaHei UI", monospace; font-size: 13px; line-height: 1.7; resize: vertical; }
+.notes-input::placeholder { color: #93a4ae; }
+.notes-input:focus-visible { outline: 3px solid rgba(35, 87, 216, .35); outline-offset: 2px; }
+.notes-foot { display: flex; align-items: center; justify-content: space-between; color: var(--muted); font-size: 10px; }
 
 .ssh-sidebar { min-width: 0; padding-right: 18px; border-right: 1px solid var(--line); }
 .ssh-sidebar-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 14px; }

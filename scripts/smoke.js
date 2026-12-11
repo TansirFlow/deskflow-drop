@@ -110,6 +110,25 @@ const artifacts = path.join(root, '.artifacts');
     await page.waitForFunction(() => !document.querySelector('#helpDialog').open);
     console.log('STEP help dialog');
 
+    await page.evaluate(() => document.querySelector('[data-page-target="notes"]').click());
+    await page.waitForFunction(() => document.body.dataset.page === 'notes');
+    await page.fill('#notesInput', '第一条备忘\n第二条备忘');
+    await page.waitForTimeout(900);
+    const notesState = await page.evaluate(async () => ({
+      page: document.body.dataset.page,
+      saved: await window.deskflow.getNotes(),
+      meta: document.querySelector('#notesMeta').textContent,
+      status: document.querySelector('#notesStatus').textContent
+    }));
+    if (notesState.saved !== '第一条备忘\n第二条备忘') {
+      throw new Error(`记事本未自动保存：${JSON.stringify(notesState)}`);
+    }
+    if (notesState.status !== '已保存' || !notesState.meta.includes('2 行')) {
+      throw new Error(`记事本状态不正确：${JSON.stringify(notesState)}`);
+    }
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-notes.png') });
+    console.log('STEP notes');
+
     await page.evaluate(() => document.querySelector('[data-page-target="ssh"]').click());
     await page.waitForFunction(() => document.body.dataset.page === 'ssh');
     console.log('STEP ssh page');
@@ -264,7 +283,7 @@ const artifacts = path.join(root, '.artifacts');
     }
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].show());
     console.log('STEP tray behaviour');
-    console.log(JSON.stringify({ ok: true, platform: initial.info.platform, peers: initial.peers.length, modal, updateCard, sshView, sshDialog, savedHost, forwardText, connectionError, hostKeyDialog, metrics, windowAfterMinimize, windowAfterClose, errors }, null, 2));
+    console.log(JSON.stringify({ ok: true, platform: initial.info.platform, peers: initial.peers.length, modal, updateCard, notesState, sshView, sshDialog, savedHost, forwardText, connectionError, hostKeyDialog, metrics, windowAfterMinimize, windowAfterClose, errors }, null, 2));
   } finally {
     await app.close();
   }

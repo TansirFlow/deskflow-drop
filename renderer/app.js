@@ -104,7 +104,12 @@ const els = {
   updateProgressFill: $('#updateProgressFill'),
   updateActions: $('#updateActions'),
   installUpdateButton: $('#installUpdateButton'),
-  openReleaseButton: $('#openReleaseButton')
+  openReleaseButton: $('#openReleaseButton'),
+  notesInput: $('#notesInput'),
+  notesStatus: $('#notesStatus'),
+  notesMeta: $('#notesMeta'),
+  copyNotesButton: $('#copyNotesButton'),
+  clearNotesButton: $('#clearNotesButton')
 };
 
 let state = {
@@ -129,6 +134,8 @@ let sshEditingId = '';
 let sshForwardEditingId = '';
 let sshHostKeySelectedId = '';
 let lastUpdateStatus = '';
+let notesSaveTimer = null;
+let notesLoaded = false;
 const hostKeyPrompted = new Map();
 const previousStatuses = new Map();
 
@@ -404,8 +411,11 @@ function setPage(page) {
     tab.classList.toggle('is-active', tab.dataset.pageTarget === page);
   }
   const caption = document.querySelector('.titlebar-caption');
-  if (caption) caption.textContent = page === 'ssh' ? '远程主机管理' : '局域网文件投递';
+  if (caption) {
+    caption.textContent = page === 'ssh' ? '远程主机管理' : page === 'notes' ? '快捷记事本' : '局域网文件投递';
+  }
   if (page === 'ssh') renderSsh();
+  if (page === 'notes') setTimeout(() => els.notesInput.focus(), 50);
 }
 
 function selectedSshHost() {
@@ -737,6 +747,36 @@ function applyUpdate(update) {
   }
 }
 
+function updateNotesMeta() {
+  const value = els.notesInput.value;
+  const lines = value ? value.split('\n').length : 0;
+  els.notesMeta.textContent = `${value.length} 字符 · ${lines} 行`;
+}
+
+function loadNotes() {
+  if (!api || !api.getNotes) return;
+  api.getNotes().then((text) => {
+    if (notesLoaded || document.activeElement === els.notesInput) return;
+    notesLoaded = true;
+    els.notesInput.value = typeof text === 'string' ? text : '';
+    updateNotesMeta();
+  }).catch(() => {});
+}
+
+function queueNotesSave(delay = 500) {
+  clearTimeout(notesSaveTimer);
+  els.notesStatus.textContent = '保存中…';
+  notesSaveTimer = setTimeout(async () => {
+    try {
+      await api.saveNotes(els.notesInput.value);
+      els.notesStatus.textContent = '已保存';
+    } catch (error) {
+      els.notesStatus.textContent = '保存失败';
+      toast(error.message, 'error');
+    }
+  }, delay);
+}
+
 function syncSshAuthUi() {
   els.sshKeyField.hidden = els.sshAuthType.value !== 'key';
 }
@@ -986,6 +1026,25 @@ function bindEvents() {
     if (!url) return;
     api.openExternal(url).catch((error) => toast(error.message, 'error'));
   });
+  els.notesInput.addEventListener('input', () => {
+    updateNotesMeta();
+    queueNotesSave();
+  });
+  els.copyNotesButton.addEventListener('click', async () => {
+    if (!els.notesInput.value) return toast('记事本还是空的');
+    try {
+      await navigator.clipboard.writeText(els.notesInput.value);
+      toast('已复制到剪贴板', 'success');
+    } catch {
+      toast('无法访问剪贴板，请手动选择复制', 'error');
+    }
+  });
+  els.clearNotesButton.addEventListener('click', () => {
+    if (!els.notesInput.value || !confirm('清空记事本全部内容？')) return;
+    els.notesInput.value = '';
+    updateNotesMeta();
+    queueNotesSave(0);
+  });
   els.addSshForwardButton.addEventListener('click', () => openSshForwardDialog());
   els.sshForwardDirection.addEventListener('change', updateSshForwardHint);
   for (const input of [els.sshForwardBindHost, els.sshForwardBindPort, els.sshForwardTargetHost, els.sshForwardTargetPort]) {
@@ -1133,6 +1192,7 @@ async function start() {
     });
     if (api.onSshUpdate) api.onSshUpdate(applySshUpdate);
     if (api.onUpdate) api.onUpdate(applyUpdate);
+    loadNotes();
   } catch (error) {
     toast(`读取应用状态失败：${error.message}`, 'error');
   }

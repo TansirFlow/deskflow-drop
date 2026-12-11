@@ -301,6 +301,13 @@ function registerIpc() {
   ipcMain.handle('ssh:forward:start', (_event, ruleId) => ssh.startForward(ruleId));
   ipcMain.handle('ssh:forward:stop', (_event, ruleId) => ssh.stopForward(ruleId));
   ipcMain.handle('ssh:known-hosts:reset', (_event, hostId) => ssh.resetKnownHost(hostId));
+  ipcMain.handle('notes:get', () => String(store.config.notes || ''));
+  ipcMain.handle('notes:save', (_event, text) => {
+    if (typeof text !== 'string') throw new Error('记事本内容无效');
+    if (text.length > 200000) throw new Error('记事本内容过长（上限 20 万字符）');
+    store.update({ notes: text });
+    return text.length;
+  });
   ipcMain.handle('update:check', () => {
     updater.check().catch(() => {});
     return updater.snapshot();
