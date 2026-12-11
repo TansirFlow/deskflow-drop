@@ -699,7 +699,7 @@ function renderUpdateState() {
   const status = info?.status || 'idle';
   let text = '更新检查会在后台自动进行。';
   if (status === 'checking') text = '正在检查更新…';
-  else if (status === 'up-to-date') text = `已是最新版本（v${info.version || current}）。`;
+  else if (status === 'up-to-date') text = `已是最新版本（v${current || info.version}）。`;
   else if (status === 'available') text = `发现新版本 v${info.version}，即将开始下载…`;
   else if (status === 'downloading') {
     const total = info.totalBytes ? formatBytes(info.totalBytes) : '未知大小';
