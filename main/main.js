@@ -9,7 +9,7 @@ const { spawn } = require('node:child_process');
 const { ConfigStore } = require('./config');
 const { NetworkService } = require('./network');
 const { SshManager } = require('./ssh');
-const { Updater, normalizeProxy } = require('./updater');
+const { Updater, normalizeProxy, buildWindowsInstallScript } = require('./updater');
 
 const DATA_DIR = process.env.DESKFLOW_DATA_DIR || path.join(app.getPath('userData'));
 app.setPath('userData', DATA_DIR);
@@ -162,21 +162,13 @@ async function installUpdate() {
   const info = updater?.snapshot();
   if (!info || info.status !== 'ready' || !info.filePath) throw new Error('没有已下载的更新');
   if (process.platform === 'win32') {
-    // NSIS one-click installer: run silently after this process exits, then it relaunches the app.
-    const scriptPath = path.join(os.tmpdir(), `deskflow-drop-update-${info.version || 'latest'}.cmd`);
-    const script = [
-      '@echo off',
-      ':wait',
-      `tasklist /FI "PID eq ${process.pid}" 2>nul | find "${process.pid}" >nul`,
-      'if not errorlevel 1 (',
-      '  ping -n 2 127.0.0.1 >nul',
-      '  goto wait',
-      ')',
-      `start "" "${info.filePath}" /S`,
-      'del "%~f0"'
-    ].join('\r\n');
-    await fs.writeFile(scriptPath, script, 'utf8');
-    spawn('cmd.exe', ['/c', scriptPath], { detached: true, stdio: 'ignore', windowsHide: true }).unref();
+    // Wait for this process to exit, then run the NSIS installer silently; it relaunches the app.
+    const script = buildWindowsInstallScript(process.pid, info.filePath);
+    const encoded = Buffer.from(script, 'utf16le').toString('base64');
+    spawn('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
+      '-EncodedCommand', encoded
+    ], { stdio: 'ignore', windowsHide: true });
     quitting = true;
     app.quit();
     return { action: 'installing' };

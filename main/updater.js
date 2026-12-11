@@ -174,6 +174,27 @@ async function downloadFile(url, dest, onProgress, proxy) {
   await fsp.rename(part, dest);
 }
 
+// Builds the PowerShell payload that waits for this app to exit (PID plus start
+// time, so a reused PID cannot block it) and then runs the silent installer.
+// Passed via -EncodedCommand: no batch file, no window, no overwrite races.
+function buildWindowsInstallScript(pid, installerPath) {
+  const escaped = String(installerPath).replace(/'/g, "''");
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `$processId = ${Number(pid)}`,
+    '$old = Get-Process -Id $processId',
+    'if ($old) {',
+    '  $start = $old.StartTime',
+    '  for ($i = 0; $i -lt 600; $i++) {',
+    '    $p = Get-Process -Id $processId',
+    '    if (-not $p -or $p.StartTime -ne $start) { break }',
+    '    Start-Sleep -Milliseconds 500',
+    '  }',
+    '}',
+    `Start-Process -FilePath '${escaped}' -ArgumentList '/S'`
+  ].join('\n');
+}
+
 class Updater extends EventEmitter {
   constructor(options = {}) {
     super();
@@ -373,5 +394,6 @@ module.exports = {
   pickAsset,
   parseChecksums,
   normalizeProxy,
+  buildWindowsInstallScript,
   assetUrl
 };
