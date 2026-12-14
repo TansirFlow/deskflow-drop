@@ -5,6 +5,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const os = require('node:os');
 const { makePairingCode } = require('../common/utils');
+const { defaultAlertSettings, normalizeAlertSettings } = require('./alerts');
 
 const APP_ID = 'deskflow-drop';
 
@@ -30,7 +31,8 @@ function defaultConfig(dataDir) {
     },
     sshHosts: [],
     sshForwards: [],
-    webMonitorEnabled: false
+    webMonitorEnabled: false,
+    alerts: defaultAlertSettings()
   };
 }
 
@@ -105,6 +107,7 @@ class ConfigStore {
         merged.webMonitorEnabled = false;
         repaired = true;
       }
+      merged.alerts = normalizeAlertSettings(merged.alerts);
       return { config: merged, needsSave: repaired };
     } catch (error) {
       if (error.code !== 'ENOENT') {

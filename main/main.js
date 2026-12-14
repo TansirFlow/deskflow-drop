@@ -14,9 +14,15 @@ const { SshManager } = require('./ssh');
 const { Updater, normalizeProxy } = require('./updater');
 const { normalizeTempTheme } = require('./ssh-metrics');
 const { WebMonitorServer, DEFAULT_WEB_PORT } = require('./web-server');
+const { MetricHistory, DEFAULT_RETENTION_MS } = require('./history');
+const { AlertEngine, normalizeAlertSettings } = require('./alerts');
+const { AlertNotifier } = require('./notifier');
 
 const DATA_DIR = process.env.DESKFLOW_DATA_DIR || path.join(app.getPath('userData'));
 app.setPath('userData', DATA_DIR);
+const WEB_PORT = Number.isInteger(Number(process.env.DESKFLOW_WEB_PORT)) && Number(process.env.DESKFLOW_WEB_PORT) > 0
+  ? Number(process.env.DESKFLOW_WEB_PORT)
+  : DEFAULT_WEB_PORT;
 
 let window;
 let tray = null;
@@ -29,6 +35,9 @@ let network;
 let ssh;
 let updater;
 let webMonitor;
+let history;
+let alertEngine;
+let notifier;
 let connectedPeer = null;
 let connecting = false;
 const transfers = new Map();
@@ -56,10 +65,12 @@ function snapshot() {
     web: {
       enabled: Boolean(webMonitor?.running),
       configured: Boolean(store.config.webMonitorEnabled),
-      port: webMonitor?.port || DEFAULT_WEB_PORT,
+      port: webMonitor?.port || WEB_PORT,
       urls: webMonitor?.urls || [],
       error: webMonitor?.error || ''
-    }
+    },
+    alerts: normalizeAlertSettings(store.config.alerts),
+    history: { retentionDays: Math.round(DEFAULT_RETENTION_MS / (24 * 60 * 60 * 1000)) }
   };
 }
 
@@ -454,7 +465,12 @@ function registerIpc() {
     }
   });
   ipcMain.handle('ssh:host:save', (_event, payload) => ssh.saveHost(payload));
-  ipcMain.handle('ssh:host:delete', (_event, hostId) => ssh.deleteHost(hostId));
+  ipcMain.handle('ssh:host:delete', (_event, hostId) => {
+    const result = ssh.deleteHost(hostId);
+    history?.removeHost(hostId);
+    alertEngine?.reset(hostId);
+    return result;
+  });
   ipcMain.handle('ssh:connect', (_event, hostId) => ssh.connect(hostId));
   ipcMain.handle('ssh:disconnect', (_event, hostId) => ssh.disconnect(hostId));
   ipcMain.handle('ssh:test', (_event, payload) => ssh.testHost(payload));
@@ -477,6 +493,30 @@ function registerIpc() {
       urls: webMonitor.urls,
       error: webMonitor.error
     };
+  });
+  ipcMain.handle('history:get', (_event, payload) => {
+    const hostId = String(payload?.hostId || '');
+    if (!ssh.listHosts().some((host) => host.id === hostId)) throw new Error('主机不存在');
+    const hours = Math.min(168, Math.max(1, Number(payload?.hours) || 24));
+    return {
+      hours,
+      retentionDays: Math.round(DEFAULT_RETENTION_MS / (24 * 60 * 60 * 1000)),
+      buckets: history.series(hostId, Date.now() - hours * 60 * 60 * 1000)
+    };
+  });
+  ipcMain.handle('alerts:save', (_event, payload) => {
+    const alerts = normalizeAlertSettings(payload);
+    store.update({ alerts });
+    pushState();
+    return alerts;
+  });
+  ipcMain.handle('alerts:test', (_event, payload) => {
+    const settings = normalizeAlertSettings(payload);
+    return notifier.send({
+      type: 'test',
+      host: { name: os.hostname(), address: '' },
+      timestamp: new Date().toISOString()
+    }, settings);
   });
   ipcMain.handle('ssh:key:choose', async () => {
     const result = await dialog.showOpenDialog(window, {
@@ -604,8 +644,21 @@ app.on('ready', async () => {
     if (window && !window.isDestroyed()) window.webContents.send('update:state', payload);
   });
   if (app.isPackaged) updater.start();
+  history = new MetricHistory({ filePath: path.join(DATA_DIR, 'metrics-history.json') });
+  history.pruneHosts((store.config.sshHosts || []).map((host) => host.id));
+  notifier = new AlertNotifier({ getSettings: () => store.config.alerts });
+  alertEngine = new AlertEngine({
+    getSettings: () => store.config.alerts,
+    notify: (event) => {
+      notifier.send(event).catch((error) => console.error('Alert notification failed:', error.message));
+    }
+  });
   ssh = new SshManager(store);
   ssh.on('update', (payload) => {
+    if (payload.reason === 'metrics') {
+      for (const host of payload.hosts || []) history.record(host.id, host.name, host.metrics);
+      alertEngine.evaluate(payload.hosts || []);
+    }
     if (window && !window.isDestroyed()) window.webContents.send('ssh:update', payload);
   });
   ssh.on('cpu-detail', (payload) => {
@@ -613,11 +666,19 @@ app.on('ready', async () => {
   });
   await ssh.start();
   webMonitor = new WebMonitorServer({
-    port: DEFAULT_WEB_PORT,
+    port: WEB_PORT,
     staticDir: path.join(__dirname, '..', 'web'),
     getState: snapshot,
     getMemory: (hostId) => ssh.memoryDetails(hostId),
-    getCpu: (hostId) => ssh.cpuDetails(hostId)
+    getCpu: (hostId) => ssh.cpuDetails(hostId),
+    getHistory: (hostId, hours) => {
+      if (!ssh.listHosts().some((host) => host.id === hostId)) throw new Error('主机不存在');
+      return {
+        hours,
+        retentionDays: Math.round(DEFAULT_RETENTION_MS / (24 * 60 * 60 * 1000)),
+        buckets: history.series(hostId, Date.now() - hours * 60 * 60 * 1000)
+      };
+    }
   });
   if (store.config.webMonitorEnabled) {
     webMonitor.start().catch((error) => {
@@ -658,5 +719,5 @@ app.on('ready', async () => {
 app.on('second-instance', () => showWindow());
 
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { quitting = true; updater?.stop(); webMonitor?.stop(); ssh?.stopAll(); network?.stop(); });
+app.on('before-quit', () => { quitting = true; updater?.stop(); webMonitor?.stop(); history?.flush(); ssh?.stopAll(); network?.stop(); });
 app.on('activate', () => showWindow());

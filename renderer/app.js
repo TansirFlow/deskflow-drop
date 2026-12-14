@@ -59,6 +59,47 @@ const els = {
   sshMemoryCard: $('#sshMemoryCard'),
   sshMemoryRing: $('#sshMemoryRing'),
   sshMemoryDetail: $('#sshMemoryDetail'),
+  sshAlertsButton: $('#sshAlertsButton'),
+  sshHistoryButton: $('#sshHistoryButton'),
+  historyDialog: $('#historyDialog'),
+  historyRanges: $('#historyRanges'),
+  historyMeta: $('#historyMeta'),
+  historyLegend: $('#historyLegend'),
+  historyPercentChart: $('#historyPercentChart'),
+  historyTempChart: $('#historyTempChart'),
+  historyEmpty: $('#historyEmpty'),
+  alertsDialog: $('#alertsDialog'),
+  alertsForm: $('#alertsForm'),
+  alertsEnabled: $('#alertsEnabled'),
+  alertCpuEnabled: $('#alertCpuEnabled'),
+  alertCpuThreshold: $('#alertCpuThreshold'),
+  alertCpuDuration: $('#alertCpuDuration'),
+  alertMemoryEnabled: $('#alertMemoryEnabled'),
+  alertMemoryThreshold: $('#alertMemoryThreshold'),
+  alertMemoryDuration: $('#alertMemoryDuration'),
+  alertDiskEnabled: $('#alertDiskEnabled'),
+  alertDiskThreshold: $('#alertDiskThreshold'),
+  alertDiskDuration: $('#alertDiskDuration'),
+  alertTempEnabled: $('#alertTempEnabled'),
+  alertTempThreshold: $('#alertTempThreshold'),
+  alertTempDuration: $('#alertTempDuration'),
+  alertOfflineEnabled: $('#alertOfflineEnabled'),
+  alertOfflineDuration: $('#alertOfflineDuration'),
+  alertSystemChannel: $('#alertSystemChannel'),
+  alertWebhookEnabled: $('#alertWebhookEnabled'),
+  alertWebhookUrl: $('#alertWebhookUrl'),
+  alertSmtpEnabled: $('#alertSmtpEnabled'),
+  alertSmtpHost: $('#alertSmtpHost'),
+  alertSmtpPort: $('#alertSmtpPort'),
+  alertSmtpSecure: $('#alertSmtpSecure'),
+  alertSmtpUser: $('#alertSmtpUser'),
+  alertSmtpPassword: $('#alertSmtpPassword'),
+  alertSmtpFrom: $('#alertSmtpFrom'),
+  alertSmtpTo: $('#alertSmtpTo'),
+  alertsError: $('#alertsError'),
+  alertsTestStatus: $('#alertsTestStatus'),
+  testAlertsButton: $('#testAlertsButton'),
+  saveAlertsButton: $('#saveAlertsButton'),
   sshDiskCard: $('#sshDiskCard'),
   sshDiskRing: $('#sshDiskRing'),
   sshDiskDetail: $('#sshDiskDetail'),
@@ -174,6 +215,8 @@ let state = {
   appVersion: '',
   update: null,
   web: { enabled: false, configured: false, port: 18765, urls: [], error: '' },
+  alerts: null,
+  history: { retentionDays: 7 },
   gpuColumns: 0,
   tempTheme: { warnAt: 65, dangerAt: 80, normal: '#21a179', warn: '#f2994a', danger: '#e05a54' }
 };
@@ -1224,6 +1267,278 @@ function renderMemoryDetails(host, details) {
   }
 }
 
+let historyHours = 1;
+let historyRequestId = 0;
+
+function setAlertRule(prefix, rule) {
+  const enabled = els[`alert${prefix}Enabled`];
+  if (enabled) enabled.checked = Boolean(rule && rule.enabled);
+  const threshold = els[`alert${prefix}Threshold`];
+  if (threshold) threshold.value = rule && Number.isFinite(rule.threshold) ? rule.threshold : '';
+  const duration = els[`alert${prefix}Duration`];
+  if (duration) duration.value = rule && Number.isFinite(rule.durationMinutes) ? rule.durationMinutes : '';
+}
+
+function openAlertsDialog() {
+  const alerts = state.alerts || {};
+  const rules = alerts.rules || {};
+  const channels = alerts.channels || {};
+  els.alertsError.textContent = '';
+  els.alertsTestStatus.hidden = true;
+  els.alertsEnabled.checked = Boolean(alerts.enabled);
+  setAlertRule('Cpu', rules.cpu);
+  setAlertRule('Memory', rules.memory);
+  setAlertRule('Disk', rules.disk);
+  setAlertRule('Temp', rules.temperature);
+  setAlertRule('Offline', rules.offline);
+  els.alertSystemChannel.checked = channels.system !== false;
+  els.alertWebhookEnabled.checked = Boolean(channels.webhook?.enabled);
+  els.alertWebhookUrl.value = channels.webhook?.url || '';
+  els.alertSmtpEnabled.checked = Boolean(channels.smtp?.enabled);
+  els.alertSmtpHost.value = channels.smtp?.host || '';
+  els.alertSmtpPort.value = channels.smtp?.port || 465;
+  els.alertSmtpSecure.value = channels.smtp?.secure === false ? 'false' : 'true';
+  els.alertSmtpUser.value = channels.smtp?.user || '';
+  els.alertSmtpPassword.value = channels.smtp?.password || '';
+  els.alertSmtpFrom.value = channels.smtp?.from || '';
+  els.alertSmtpTo.value = channels.smtp?.to || '';
+  els.alertsDialog.showModal();
+}
+
+function alertsPayload() {
+  return {
+    enabled: els.alertsEnabled.checked,
+    rules: {
+      cpu: {
+        enabled: els.alertCpuEnabled.checked,
+        threshold: Number(els.alertCpuThreshold.value),
+        durationMinutes: Number(els.alertCpuDuration.value)
+      },
+      memory: {
+        enabled: els.alertMemoryEnabled.checked,
+        threshold: Number(els.alertMemoryThreshold.value),
+        durationMinutes: Number(els.alertMemoryDuration.value)
+      },
+      disk: {
+        enabled: els.alertDiskEnabled.checked,
+        threshold: Number(els.alertDiskThreshold.value),
+        durationMinutes: Number(els.alertDiskDuration.value)
+      },
+      temperature: {
+        enabled: els.alertTempEnabled.checked,
+        threshold: Number(els.alertTempThreshold.value),
+        durationMinutes: Number(els.alertTempDuration.value)
+      },
+      offline: {
+        enabled: els.alertOfflineEnabled.checked,
+        durationMinutes: Number(els.alertOfflineDuration.value)
+      }
+    },
+    channels: {
+      system: els.alertSystemChannel.checked,
+      webhook: {
+        enabled: els.alertWebhookEnabled.checked,
+        url: els.alertWebhookUrl.value.trim()
+      },
+      smtp: {
+        enabled: els.alertSmtpEnabled.checked,
+        host: els.alertSmtpHost.value.trim(),
+        port: Number(els.alertSmtpPort.value),
+        secure: els.alertSmtpSecure.value === 'true',
+        user: els.alertSmtpUser.value.trim(),
+        password: els.alertSmtpPassword.value,
+        from: els.alertSmtpFrom.value.trim(),
+        to: els.alertSmtpTo.value.trim()
+      }
+    }
+  };
+}
+
+async function saveAlertsForm() {
+  els.alertsError.textContent = '';
+  els.saveAlertsButton.disabled = true;
+  try {
+    const alerts = await api.saveAlerts(alertsPayload());
+    state.alerts = alerts;
+    els.alertsDialog.close();
+    toast(alerts.enabled ? '告警已保存并启用' : '告警设置已保存', 'success');
+  } catch (error) {
+    els.alertsError.textContent = error.message;
+  } finally {
+    els.saveAlertsButton.disabled = false;
+  }
+}
+
+async function testAlerts() {
+  els.alertsError.textContent = '';
+  els.alertsTestStatus.hidden = true;
+  els.testAlertsButton.disabled = true;
+  try {
+    const result = await api.testAlerts(alertsPayload());
+    const labels = { system: '系统通知', webhook: 'Webhook', smtp: '邮件' };
+    const parts = Object.entries(result || {})
+      .filter(([, status]) => !status.skipped)
+      .map(([name, status]) => `${labels[name] || name}：${status.ok ? '成功' : `失败（${status.error}）`}`);
+    els.alertsTestStatus.textContent = parts.length ? parts.join(' · ') : '没有启用的通知渠道';
+    els.alertsTestStatus.hidden = false;
+  } catch (error) {
+    els.alertsError.textContent = error.message;
+  } finally {
+    els.testAlertsButton.disabled = false;
+  }
+}
+
+function openHistoryDialog() {
+  const host = selectedSshHost();
+  if (!host) return;
+  historyHours = 1;
+  historyRequestId += 1;
+  els.historyMeta.textContent = '读取中…';
+  els.historyEmpty.hidden = true;
+  els.historyPercentChart.replaceChildren();
+  els.historyTempChart.replaceChildren();
+  els.historyLegend.replaceChildren();
+  syncHistoryRanges();
+  if (!els.historyDialog.open) els.historyDialog.showModal();
+  loadHistory();
+}
+
+function syncHistoryRanges() {
+  for (const button of els.historyRanges.querySelectorAll('button')) {
+    button.classList.toggle('active', Number(button.dataset.hours) === historyHours);
+  }
+}
+
+async function loadHistory() {
+  const host = selectedSshHost();
+  if (!host || !els.historyDialog.open) return;
+  const request = ++historyRequestId;
+  els.historyMeta.textContent = '读取中…';
+  try {
+    const data = await api.getHistory({ hostId: host.id, hours: historyHours });
+    if (request !== historyRequestId || !els.historyDialog.open) return;
+    renderHistory(host, data);
+  } catch (error) {
+    if (request !== historyRequestId) return;
+    els.historyMeta.textContent = `读取失败：${error.message}`;
+  }
+}
+
+const HISTORY_SERIES = [
+  { key: 'cpu', label: 'CPU', color: '#2e7cf6', unit: '%' },
+  { key: 'mem', label: '内存', color: '#21a179', unit: '%' },
+  { key: 'disk', label: '磁盘', color: '#d9a514', unit: '%' },
+  { key: 'gpu', label: 'GPU', color: '#f2994a', unit: '%' },
+  { key: 'temp', label: '温度', color: '#e05a54', unit: '°C' }
+];
+
+function renderHistory(host, data) {
+  const buckets = data?.buckets || [];
+  const rangeLabel = { 1: '1 小时', 6: '6 小时', 24: '24 小时', 168: '7 天' }[historyHours] || `${historyHours} 小时`;
+  els.historyMeta.textContent = buckets.length
+    ? `${host.name || ''} · ${buckets.length} 个 1 分钟采样点 · 最近 ${rangeLabel}`
+    : `${host.name || ''} · 最近 ${rangeLabel}`;
+  els.historyPercentChart.replaceChildren();
+  els.historyTempChart.replaceChildren();
+  els.historyLegend.replaceChildren();
+  if (!buckets.length) {
+    els.historyEmpty.hidden = false;
+    return;
+  }
+  els.historyEmpty.hidden = true;
+  const end = Date.now();
+  const start = end - historyHours * 60 * 60 * 1000;
+  const percentSeries = HISTORY_SERIES.filter((item) => item.unit === '%' && buckets.some((bucket) => Number.isFinite(bucket[item.key])));
+  const tempSeries = HISTORY_SERIES.filter((item) => item.key === 'temp' && buckets.some((bucket) => Number.isFinite(bucket.temp)));
+  for (const item of [...percentSeries, ...tempSeries]) {
+    const chip = document.createElement('span');
+    const swatch = document.createElement('i');
+    swatch.style.background = item.color;
+    chip.append(swatch, document.createTextNode(item.label));
+    els.historyLegend.append(chip);
+  }
+  if (percentSeries.length) {
+    drawHistoryChart(els.historyPercentChart, buckets, percentSeries, {
+      start, end, min: 0, max: 100, ticks: [0, 50, 100], suffix: '%'
+    });
+  }
+  if (tempSeries.length) {
+    const values = buckets.map((bucket) => bucket.temp).filter(Number.isFinite);
+    const min = Math.max(0, Math.floor((Math.min(...values) - 10) / 10) * 10);
+    const max = Math.max(min + 40, Math.ceil((Math.max(...values) + 10) / 10) * 10);
+    drawHistoryChart(els.historyTempChart, buckets, tempSeries, {
+      start, end, min, max, ticks: [min, Math.round((min + max) / 2), max], suffix: '°C'
+    });
+  }
+}
+
+function drawHistoryChart(container, buckets, series, options) {
+  const width = 760;
+  const height = 190;
+  const padding = { left: 44, right: 14, top: 12, bottom: 24 };
+  const innerWidth = width - padding.left - padding.right;
+  const innerHeight = height - padding.top - padding.bottom;
+  const span = Math.max(1, options.end - options.start);
+  const x = (t) => padding.left + ((t - options.start) / span) * innerWidth;
+  const y = (value) => padding.top + (1 - (value - options.min) / Math.max(1, options.max - options.min)) * innerHeight;
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+  svg.setAttribute('role', 'img');
+  const add = (tag, attrs, text) => {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value));
+    if (text !== undefined) node.textContent = text;
+    svg.append(node);
+    return node;
+  };
+  for (const tick of options.ticks) {
+    const ty = y(tick);
+    add('line', { x1: padding.left, y1: ty, x2: width - padding.right, y2: ty, stroke: '#e1edf1', 'stroke-width': 1 });
+    add('text', { x: padding.left - 6, y: ty + 3, 'text-anchor': 'end', 'font-size': 8, fill: '#6b8490' }, `${Math.round(tick)}${options.suffix}`);
+  }
+  for (const [ratio, anchor] of [[0, 'start'], [0.5, 'middle'], [1, 'end']]) {
+    const t = options.start + span * ratio;
+    const xPos = padding.left + innerWidth * ratio + (anchor === 'start' ? 2 : anchor === 'end' ? -2 : 0);
+    add('text', { x: xPos, y: height - 6, 'text-anchor': anchor, 'font-size': 8, fill: '#6b8490' }, formatHistoryTime(t, span));
+  }
+  for (const item of series) {
+    let path = '';
+    let pen = false;
+    let last = null;
+    for (const bucket of buckets) {
+      const value = bucket[item.key];
+      if (!Number.isFinite(value)) {
+        pen = false;
+        continue;
+      }
+      const px = x(bucket.t);
+      const py = y(value);
+      path += `${pen ? 'L' : 'M'}${px.toFixed(1)} ${py.toFixed(1)} `;
+      pen = true;
+      last = { x: px, y: py };
+    }
+    if (!path) continue;
+    add('path', {
+      d: path.trim(),
+      fill: 'none',
+      stroke: item.color,
+      'stroke-width': 2,
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round'
+    });
+    if (last) add('circle', { cx: last.x.toFixed(1), cy: last.y.toFixed(1), r: 2.6, fill: item.color });
+  }
+  container.append(svg);
+}
+
+function formatHistoryTime(timestamp, span) {
+  const date = new Date(timestamp);
+  if (span <= 24 * 60 * 60 * 1000) {
+    return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  }
+  return `${date.getMonth() + 1}/${date.getDate()} ${String(date.getHours()).padStart(2, '0')}:00`;
+}
+
 function createGpuCard(gpu) {
   const item = document.createElement('div');
   item.className = 'gpu-item';
@@ -2184,6 +2499,22 @@ function bindEvents() {
       event.preventDefault();
       openMemoryDialog();
     }
+  });
+  els.sshAlertsButton.addEventListener('click', openAlertsDialog);
+  els.sshHistoryButton.addEventListener('click', openHistoryDialog);
+  els.alertsForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    saveAlertsForm();
+  });
+  els.testAlertsButton.addEventListener('click', testAlerts);
+  els.historyRanges.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-hours]');
+    if (!button) return;
+    const hours = Number(button.dataset.hours);
+    if (![1, 6, 24, 168].includes(hours) || hours === historyHours) return;
+    historyHours = hours;
+    syncHistoryRanges();
+    loadHistory();
   });
   els.cpuDialog.addEventListener('close', () => {
     if (!cpuDetailHostId) return;

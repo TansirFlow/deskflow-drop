@@ -47,6 +47,7 @@
             <span class="dot" id="statusDot"></span>
             <span id="statusText"></span>
             <span class="meta" id="hostMeta"></span>
+            <button class="ghost" id="historyButton" type="button">历史</button>
           </div>
         </header>
 
@@ -106,6 +107,26 @@
     </div>
     <p class="meta" id="gpuProcessMeta"></p>
     <div class="gpu-process-list" id="gpuProcessList"></div>
+  </dialog>
+
+  <dialog class="modal" id="historyDialog">
+    <div class="modal-head">
+      <div><p class="kicker">历史</p><h3>监控历史</h3></div>
+      <button class="icon" data-close="historyDialog" type="button" aria-label="关闭">×</button>
+    </div>
+    <div class="history-toolbar">
+      <div class="history-ranges" id="historyRanges">
+        <button type="button" data-hours="1" class="active">1 小时</button>
+        <button type="button" data-hours="6">6 小时</button>
+        <button type="button" data-hours="24">24 小时</button>
+        <button type="button" data-hours="168">7 天</button>
+      </div>
+      <span class="meta" id="historyMeta"></span>
+    </div>
+    <div class="history-legend" id="historyLegend"></div>
+    <div class="history-chart" id="historyPercentChart"></div>
+    <div class="history-chart" id="historyTempChart"></div>
+    <p class="history-empty" id="historyEmpty" hidden>还没有历史数据，桌面端连接主机后每分钟记录一次。</p>
   </dialog>
 
   <script src="web.js"></script>

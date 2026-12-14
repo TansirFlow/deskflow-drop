@@ -242,6 +242,17 @@ b, strong { font-weight: 750; }
 .disk-sub { margin-top: 6px; color: var(--muted); font-size: 9.5px; }
 .empty-note { padding: 18px; border: 1px dashed var(--line-strong); border-radius: 9px; color: var(--muted); font-size: 11px; text-align: center; }
 
+.history-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.history-ranges { display: flex; gap: 3px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafb; }
+.history-ranges button { padding: 5px 10px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 10px; font-weight: 650; }
+.history-ranges button.active { background: var(--paper); color: var(--cobalt); box-shadow: 0 1px 3px rgba(18, 39, 54, .12); }
+.history-legend { display: flex; flex-wrap: wrap; gap: 12px; margin: 6px 0 4px; color: var(--muted); font-size: 9.5px; }
+.history-legend span { display: flex; align-items: center; gap: 5px; }
+.history-legend i { width: 14px; height: 3px; border-radius: 2px; }
+.history-chart { margin-top: 4px; }
+.history-chart svg { display: block; width: 100%; height: auto; }
+.history-empty { padding: 24px; border: 1px dashed var(--line-strong); border-radius: 9px; color: var(--muted); font-size: 11px; text-align: center; }
+
 @media (max-width: 860px) {
   .layout { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .sidebar { border-right: 0; border-bottom: 1px solid var(--line); max-height: 40vh; }

@@ -62,6 +62,7 @@ class WebMonitorServer {
     this.getState = options.getState;
     this.getMemory = options.getMemory;
     this.getCpu = options.getCpu;
+    this.getHistory = options.getHistory;
     this.server = null;
     this.error = '';
   }
@@ -115,6 +116,10 @@ class WebMonitorServer {
         this.sendJson(res, 200, await this.getMemory(this.hostId(url)));
       } else if (url.pathname === '/api/cpu') {
         this.sendJson(res, 200, await this.getCpu(this.hostId(url)));
+      } else if (url.pathname === '/api/history') {
+        const hostId = this.hostId(url);
+        const hours = Math.min(168, Math.max(1, Number(url.searchParams.get('hours')) || 24));
+        this.sendJson(res, 200, await this.getHistory(hostId, hours));
       } else if (url.pathname.startsWith('/api/')) {
         this.sendJson(res, 404, { error: '接口不存在' });
       } else {

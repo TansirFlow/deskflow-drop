@@ -13,6 +13,24 @@ const staging = path.join(release, 'dmg-root');
 const dmg = path.join(release, `DeskFlow-Drop-${pkg.version}-${process.arch}.dmg`);
 const APP_ENTRIES = ['main', 'renderer', 'common', 'web', 'build', 'package.json'];
 
+async function copyProductionDependencies(appDir) {
+  const result = spawnSync('npm', ['ls', '--omit=dev', '--parseable', '--all'], { cwd: root, encoding: 'utf8' });
+  if (result.status !== 0) throw new Error(result.stderr || 'npm ls 无法列出生产依赖');
+  const rootPrefix = `${path.resolve(root)}${path.sep}`;
+  const copied = new Set();
+  for (const line of String(result.stdout || '').split('\n')) {
+    const packagePath = line.trim();
+    if (!packagePath || !packagePath.startsWith(rootPrefix)) continue;
+    const relative = path.relative(root, packagePath);
+    if (!relative || relative.startsWith('..')) continue;
+    const top = relative.split(path.sep)[0];
+    if (APP_ENTRIES.includes(top) || copied.has(relative)) continue;
+    copied.add(relative);
+    await fs.cp(packagePath, path.join(appDir, relative), { recursive: true });
+  }
+  return copied.size;
+}
+
 function run(command, args) {
   const result = spawnSync(command, args, { encoding: 'utf8' });
   if (result.status !== 0) throw new Error(result.stderr || result.stdout || `${command} failed`);
@@ -32,6 +50,7 @@ async function main() {
   for (const entry of APP_ENTRIES) {
     await fs.cp(path.join(root, entry), path.join(appDir, entry), { recursive: true });
   }
+  await copyProductionDependencies(appDir);
   await fs.copyFile(path.join(root, 'build', 'icon.icns'), path.join(resources, 'icon.icns'));
   await fs.rm(path.join(resources, 'electron.icns'), { force: true });
 
@@ -64,4 +83,4 @@ if (require.main === module) {
   });
 }
 
-module.exports = { APP_ENTRIES };
+module.exports = { APP_ENTRIES, copyProductionDependencies };

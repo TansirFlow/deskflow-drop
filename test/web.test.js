@@ -6,13 +6,24 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { WebMonitorServer, publicState } = require('../main/web-server');
-const { APP_ENTRIES } = require('../scripts/package-mac');
+const { APP_ENTRIES, copyProductionDependencies } = require('../scripts/package-mac');
 const pkg = require('../package.json');
 
 test('mac packaging copies every top-level entry in build.files', () => {
   const tops = new Set(pkg.build.files.map((entry) => entry.split('/')[0]));
   for (const top of tops) {
     assert.ok(APP_ENTRIES.includes(top), `mac 打包缺少 ${top}`);
+  }
+});
+
+test('mac packaging copies production node modules', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'dfd-deps-'));
+  try {
+    const count = await copyProductionDependencies(dir);
+    assert.ok(count >= 1);
+    await fs.access(path.join(dir, 'node_modules', 'nodemailer', 'package.json'));
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });
 
@@ -74,7 +85,8 @@ test('WebMonitorServer serves state, statics and rejects writes', async () => {
       sshForwards: []
     }),
     getMemory: async () => ({ source: 'edac', dimms: [], controllers: [] }),
-    getCpu: async () => ({ cpus: [], topProcesses: [] })
+    getCpu: async () => ({ cpus: [], topProcesses: [] }),
+    getHistory: async (hostId, hours) => ({ hours, buckets: [{ t: Date.now(), cpu: 10 }] })
   });
   const { port } = await server.start();
   try {
@@ -85,6 +97,9 @@ test('WebMonitorServer serves state, statics and rejects writes', async () => {
     assert.ok(page.includes('DeskFlow Web'));
     const memory = await (await fetch(`http://127.0.0.1:${port}/api/memory?hostId=h1`)).json();
     assert.equal(memory.source, 'edac');
+    const history = await (await fetch(`http://127.0.0.1:${port}/api/history?hostId=h1&hours=6`)).json();
+    assert.equal(history.hours, 6);
+    assert.equal(history.buckets.length, 1);
     const missing = await fetch(`http://127.0.0.1:${port}/api/memory`);
     assert.equal(missing.status, 500);
     const write = await fetch(`http://127.0.0.1:${port}/api/state`, { method: 'POST' });

@@ -131,6 +131,7 @@
               <h2 id="sshPageTitle">SSH 管理</h2>
             </div>
             <div class="ssh-sidebar-actions">
+              <button class="text-button" id="sshAlertsButton" type="button">告警</button>
               <button class="text-button" id="exportSshConfigButton" type="button">导出</button>
               <button class="text-button" id="importSshConfigButton" type="button">导入</button>
               <button class="primary-button small" id="addSshHostButton" type="button">添加</button>
@@ -159,6 +160,7 @@
               <div class="ssh-header-actions">
                 <button class="primary-button" id="sshConnectButton" type="button">连接</button>
                 <button class="secondary-button" id="sshEditHostButton" type="button">编辑</button>
+                <button class="text-button" id="sshHistoryButton" type="button">历史</button>
                 <label class="ssh-refresh-control">刷新
                   <select id="sshRefreshSelect">
                     <option value="1">1 秒</option>
@@ -601,6 +603,106 @@
     <div class="modal-actions">
       <button class="primary-button" type="button" data-close="memoryDialog">关闭</button>
     </div>
+  </dialog>
+
+  <dialog class="modal history-modal" id="historyDialog" aria-labelledby="historyDialogTitle">
+    <div class="modal-header">
+      <div>
+        <p class="modal-kicker">历史</p>
+        <h2 id="historyDialogTitle">监控历史</h2>
+      </div>
+      <button class="modal-close" type="button" data-close="historyDialog" aria-label="关闭">×</button>
+    </div>
+    <div class="history-toolbar">
+      <div class="history-ranges" id="historyRanges">
+        <button type="button" data-hours="1" class="active">1 小时</button>
+        <button type="button" data-hours="6">6 小时</button>
+        <button type="button" data-hours="24">24 小时</button>
+        <button type="button" data-hours="168">7 天</button>
+      </div>
+      <span class="meta" id="historyMeta"></span>
+    </div>
+    <div class="history-legend" id="historyLegend"></div>
+    <div class="history-chart" id="historyPercentChart"></div>
+    <div class="history-chart" id="historyTempChart"></div>
+    <p class="history-empty" id="historyEmpty" hidden>还没有历史数据，连接主机后每分钟记录一次。</p>
+    <div class="modal-actions">
+      <button class="primary-button" type="button" data-close="historyDialog">关闭</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal alerts-modal" id="alertsDialog" data-no-backdrop-close aria-labelledby="alertsDialogTitle">
+    <form id="alertsForm" novalidate>
+      <div class="modal-header">
+        <div>
+          <p class="modal-kicker">告警</p>
+          <h2 id="alertsDialogTitle">告警设置</h2>
+        </div>
+        <button class="modal-close" type="button" data-close="alertsDialog" aria-label="关闭">×</button>
+      </div>
+      <label class="alert-enable"><input type="checkbox" id="alertsEnabled"> 启用告警通知</label>
+      <div class="alert-section-title">监控规则</div>
+      <div class="alert-rules">
+        <div class="alert-rule alert-rule-head"><span>指标</span><span>阈值</span><span>持续（分钟）</span></div>
+        <div class="alert-rule">
+          <label><input type="checkbox" id="alertCpuEnabled"> CPU 使用率（%）</label>
+          <input id="alertCpuThreshold" type="number" min="1" max="100">
+          <input id="alertCpuDuration" type="number" min="0" max="1440">
+        </div>
+        <div class="alert-rule">
+          <label><input type="checkbox" id="alertMemoryEnabled"> 内存使用率（%）</label>
+          <input id="alertMemoryThreshold" type="number" min="1" max="100">
+          <input id="alertMemoryDuration" type="number" min="0" max="1440">
+        </div>
+        <div class="alert-rule">
+          <label><input type="checkbox" id="alertDiskEnabled"> 磁盘使用率（%）</label>
+          <input id="alertDiskThreshold" type="number" min="1" max="100">
+          <input id="alertDiskDuration" type="number" min="0" max="1440">
+        </div>
+        <div class="alert-rule">
+          <label><input type="checkbox" id="alertTempEnabled"> CPU 温度（°C）</label>
+          <input id="alertTempThreshold" type="number" min="1" max="150">
+          <input id="alertTempDuration" type="number" min="0" max="1440">
+        </div>
+        <div class="alert-rule">
+          <label><input type="checkbox" id="alertOfflineEnabled"> 主机离线</label>
+          <span class="alert-placeholder">—</span>
+          <input id="alertOfflineDuration" type="number" min="1" max="1440">
+        </div>
+      </div>
+
+      <div class="alert-section-title">通知渠道</div>
+      <div class="alert-channels">
+        <label class="alert-channel"><input type="checkbox" id="alertSystemChannel"> 系统通知</label>
+        <div class="alert-channel-block">
+          <label class="alert-channel"><input type="checkbox" id="alertWebhookEnabled"> Webhook</label>
+          <input id="alertWebhookUrl" type="url" placeholder="https://example.com/webhook" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="alert-channel-block">
+          <label class="alert-channel"><input type="checkbox" id="alertSmtpEnabled"> 邮件 SMTP</label>
+          <div class="smtp-grid">
+            <label>SMTP 主机<input id="alertSmtpHost" type="text" placeholder="smtp.example.com" autocomplete="off"></label>
+            <label>端口<input id="alertSmtpPort" type="number" min="1" max="65535"></label>
+            <label>加密
+              <select id="alertSmtpSecure">
+                <option value="true">SSL/TLS</option>
+                <option value="false">STARTTLS / 不加密</option>
+              </select>
+            </label>
+            <label>用户名<input id="alertSmtpUser" type="text" autocomplete="username"></label>
+            <label>密码<input id="alertSmtpPassword" type="password" autocomplete="current-password"></label>
+            <label>发件人<input id="alertSmtpFrom" type="text" placeholder="alerts@example.com"></label>
+            <label class="smtp-to">收件人<input id="alertSmtpTo" type="text" placeholder="me@example.com, ops@example.com"></label>
+          </div>
+        </div>
+      </div>
+      <p class="form-error" id="alertsError" role="alert"></p>
+      <p class="update-proxy-hint" id="alertsTestStatus" hidden></p>
+      <div class="modal-actions">
+        <button class="secondary-button" id="testAlertsButton" type="button">发送测试</button>
+        <button class="primary-button" id="saveAlertsButton" type="submit">保存</button>
+      </div>
+    </form>
   </dialog>
 
   <div class="toast-region" id="toastRegion" aria-live="polite"></div>

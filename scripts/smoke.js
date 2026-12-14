@@ -132,7 +132,7 @@ const artifacts = path.join(root, '.artifacts');
   const app = await _electron.launch({
     executablePath,
     args: process.env.DESKFLOW_APP_PATH ? [] : [root],
-    env: { ...process.env, DESKFLOW_DATA_DIR: runtime, PATH: `${fakeBin}:${process.env.PATH}` },
+    env: { ...process.env, DESKFLOW_DATA_DIR: runtime, DESKFLOW_WEB_PORT: '18766', PATH: `${fakeBin}:${process.env.PATH}` },
     timeout: 30000
   });
   const mainErrors = [];
@@ -408,6 +408,45 @@ const artifacts = path.join(root, '.artifacts');
     await page.waitForFunction(() => !document.querySelector('#cpuDialog').open);
     console.log('STEP cpu details');
 
+    await page.click('#sshHistoryButton');
+    await page.waitForSelector('#historyDialog[open]');
+    await page.waitForFunction(() => document.querySelector('#historyPercentChart svg') || !document.querySelector('#historyEmpty').hidden);
+    const historyState = await page.evaluate(() => ({
+      meta: document.querySelector('#historyMeta').textContent,
+      hasChart: Boolean(document.querySelector('#historyPercentChart svg')),
+      activeRange: document.querySelector('#historyRanges button.active')?.dataset.hours
+    }));
+    if (!historyState.hasChart || !historyState.meta.includes('Fake Metrics') || historyState.activeRange !== '1') {
+      throw new Error(`历史详情不正确：${JSON.stringify(historyState)}`);
+    }
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-history.png') });
+    await page.click('#historyRanges button[data-hours="24"]');
+    await page.waitForFunction(() => document.querySelector('#historyRanges button.active')?.dataset.hours === '24');
+    await page.evaluate(() => document.querySelector('[data-close="historyDialog"]').click());
+    await page.waitForFunction(() => !document.querySelector('#historyDialog').open);
+    console.log('STEP history details');
+
+    await page.click('#sshAlertsButton');
+    await page.waitForSelector('#alertsDialog[open]');
+    const alertDefaults = await page.evaluate(() => ({
+      threshold: document.querySelector('#alertCpuThreshold').value,
+      duration: document.querySelector('#alertCpuDuration').value,
+      enabled: document.querySelector('#alertsEnabled').checked
+    }));
+    if (alertDefaults.threshold !== '90' || alertDefaults.duration !== '5' || alertDefaults.enabled) {
+      throw new Error(`告警默认值不正确：${JSON.stringify(alertDefaults)}`);
+    }
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-alerts.png') });
+    await page.check('#alertsEnabled');
+    await page.click('#saveAlertsButton');
+    await page.waitForFunction(async () => Boolean((await window.deskflow.getState()).alerts?.enabled));
+    await page.click('#sshAlertsButton');
+    await page.waitForSelector('#alertsDialog[open]');
+    await page.uncheck('#alertsEnabled');
+    await page.click('#saveAlertsButton');
+    await page.waitForFunction(async () => !(await window.deskflow.getState()).alerts?.enabled);
+    console.log('STEP alerts settings');
+
     await page.click('#sshMemoryCard');
     await page.waitForSelector('#memoryDialog[open]');
     await page.waitForFunction(() => document.querySelectorAll('.memory-row:not(.memory-head)').length >= 2);
@@ -540,35 +579,43 @@ const artifacts = path.join(root, '.artifacts');
     await page.click('#helpButton');
     await page.waitForSelector('#helpDialog[open]');
     await page.click('#webMonitorToggle');
-    await page.waitForFunction(async () => Boolean((await window.deskflow.getState()).web?.enabled));
-    const webUi = await page.evaluate(() => ({
+    await page.waitForFunction(async () => Boolean((await window.deskflow.getState()).web?.enabled)
+      && document.querySelector('#webMonitorToggle').textContent === '关闭');
+    await page.waitForTimeout(400);
+    const webUi = await page.evaluate(async () => ({
       toggle: document.querySelector('#webMonitorToggle').textContent,
-      status: document.querySelector('#webMonitorStatus').textContent
+      status: document.querySelector('#webMonitorStatus').textContent,
+      web: (await window.deskflow.getState()).web
     }));
     if (webUi.toggle !== '关闭' || !webUi.status) {
       throw new Error(`Web 监控开关状态不正确：${JSON.stringify(webUi)}`);
     }
-    const webState = await (await fetch('http://127.0.0.1:18765/api/state')).json();
+    const webState = await (await fetch('http://127.0.0.1:18766/api/state')).json();
     if (!webState.hosts.some((host) => host.name === 'Fake Metrics' && host.metrics)) {
       throw new Error(`Web 状态缺少主机指标：${JSON.stringify(webState).slice(0, 300)}`);
     }
     if (webState.hosts.some((host) => 'keyPath' in host || 'username' in host || 'jump' in host)) {
       throw new Error('Web 状态泄露了 SSH 凭据');
     }
-    const webPage = await (await fetch('http://127.0.0.1:18765/')).text();
+    const webPage = await (await fetch('http://127.0.0.1:18766/')).text();
     if (!webPage.includes('局域网监控')) throw new Error('Web 首页未正确返回');
-    const webMemory = await (await fetch(`http://127.0.0.1:18765/api/memory?hostId=${encodeURIComponent(webHostId)}`)).json();
+    const webMemory = await (await fetch(`http://127.0.0.1:18766/api/memory?hostId=${encodeURIComponent(webHostId)}`)).json();
     if (webMemory.source !== 'dmi' || webMemory.dimms.length !== 2) {
       throw new Error(`Web 内存接口不正确：${JSON.stringify(webMemory).slice(0, 200)}`);
     }
-    const webCpu = await (await fetch(`http://127.0.0.1:18765/api/cpu?hostId=${encodeURIComponent(webHostId)}`)).json();
+    const webCpu = await (await fetch(`http://127.0.0.1:18766/api/cpu?hostId=${encodeURIComponent(webHostId)}`)).json();
     if ((webCpu.cpus || []).length !== 2 || (webCpu.topProcesses || []).length !== 2) {
       throw new Error(`Web CPU 接口不正确：${JSON.stringify(webCpu).slice(0, 200)}`);
     }
-    const webWrite = await fetch('http://127.0.0.1:18765/api/state', { method: 'POST' });
+    const webHistory = await (await fetch(`http://127.0.0.1:18766/api/history?hostId=${encodeURIComponent(webHostId)}&hours=1`)).json();
+    if (!Array.isArray(webHistory.buckets) || !webHistory.buckets.length) {
+      throw new Error(`Web 历史接口没有数据：${JSON.stringify(webHistory).slice(0, 200)}`);
+    }
+    const webWrite = await fetch('http://127.0.0.1:18766/api/state', { method: 'POST' });
     if (webWrite.status !== 405) throw new Error(`Web 接口未拒绝写请求：${webWrite.status}`);
     await page.click('#webMonitorToggle');
-    await page.waitForFunction(async () => !(await window.deskflow.getState()).web?.enabled);
+    await page.waitForFunction(async () => !(await window.deskflow.getState()).web?.enabled
+      && document.querySelector('#webMonitorToggle').textContent === '开启');
     await page.evaluate(() => document.querySelector('#helpDialog').close());
     console.log('STEP web monitor');
 
