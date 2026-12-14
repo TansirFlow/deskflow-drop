@@ -125,7 +125,7 @@ function createWindow() {
     minHeight: 660,
     title: 'DeskFlow Drop',
     icon: process.platform === 'darwin' ? undefined : path.join(__dirname, '..', 'build', 'icon.png'),
-    backgroundColor: '#edf2f5',
+    backgroundColor: '#eef5f7',
     show: false,
     autoHideMenuBar: true,
     ...(process.platform === 'darwin' ? { titleBarStyle: 'hidden' } : { frame: false }),

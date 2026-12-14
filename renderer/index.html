@@ -188,7 +188,7 @@
                     <div class="ring-body" id="sshLoadRing"></div>
                     <small id="sshLoadDetail">连接后显示实时指标</small>
                   </div>
-                  <div class="status-ring">
+                  <div class="status-ring cpu-card" id="sshCpuCard" role="button" tabindex="0" title="点击查看 CPU 负载详情">
                     <div class="ring-body" id="sshCpuRing"><span class="metric-temp" id="sshCpuTemp" hidden></span></div>
                     <small id="sshCpuDetail">连接后显示实时指标</small>
                   </div>
@@ -556,6 +556,24 @@
     <div class="disk-list" id="diskList"></div>
     <div class="modal-actions">
       <button class="primary-button" type="button" data-close="diskDialog">关闭</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal cpu-modal" id="cpuDialog" aria-labelledby="cpuDialogTitle">
+    <div class="modal-header">
+      <div>
+        <p class="modal-kicker">CPU</p>
+        <h2 id="cpuDialogTitle">CPU 负载详情</h2>
+      </div>
+      <button class="modal-close" type="button" data-close="cpuDialog" aria-label="关闭">×</button>
+    </div>
+    <div class="cpu-load-summary" id="cpuLoadSummary"></div>
+    <p class="gpu-process-meta" id="cpuDialogMeta"></p>
+    <div class="cpu-core-list" id="cpuCoreList"></div>
+    <div class="cpu-group-title">进程占用（按 CPU 降序）</div>
+    <div class="cpu-proc-list" id="cpuProcList"></div>
+    <div class="modal-actions">
+      <button class="primary-button" type="button" data-close="cpuDialog">关闭</button>
     </div>
   </dialog>
 

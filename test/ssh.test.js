@@ -33,6 +33,10 @@ test('parseMetricsBlock computes CPU delta, memory usage and GPU details', () =>
     'DFD_BEGIN 1700000000',
     'DFD_SYS Linux|lab-box|16',
     'DFD_CPU cpu  100 0 100 800 0 0 0 0',
+    'DFD_CPUS cpu0 100 0 0 100 0 0 0 0',
+    'DFD_CPUS cpu1 10 0 0 90 0 0 0 0',
+    'DFD_CPUTOP 0|0|0',
+    'DFD_CPUTOP 1|0|1',
     'DFD_MEM MemTotal:       1000 kB',
     'DFD_MEM MemAvailable:    250 kB',
     'DFD_LOAD 1.00 0.50 0.25 2/100 123',
@@ -46,6 +50,8 @@ test('parseMetricsBlock computes CPU delta, memory usage and GPU details', () =>
     'DFD_DISK /dev/sdb1\txfs\t2000000\t1600000\t400000\t80%\t/data/very/long/bind/path',
     'DFD_GPU 0, GPU-abc-123, 60, 1000, 24000, 55, NVIDIA GeForce RTX 3090',
     'DFD_PROC 4242\tGPU-abc-123\t1000\tpython train.py\troot\t/home/alice/robot\tpython train.py --gpu 0',
+    'DFD_PS 4242 root 85.5 12.5 python train.py --gpu 0',
+    'DFD_PS 1111 alice 12.3 1.2 /usr/bin/code --new-window',
     'DFD_END'
   ], null);
   assert.equal(first.metrics.cpuPercent, null);
@@ -67,13 +73,33 @@ test('parseMetricsBlock computes CPU delta, memory usage and GPU details', () =>
   assert.equal(first.metrics.processes[0].cwd, '/home/alice/robot');
   assert.equal(first.metrics.processes[0].gpuIndex, 0);
   assert.equal(first.metrics.processes[0].memoryBytes, 1000 * 1024 ** 2);
+  assert.equal(first.metrics.topProcesses.length, 2);
+  assert.equal(first.metrics.topProcesses[0].pid, 4242);
+  assert.equal(first.metrics.topProcesses[0].user, 'root');
+  assert.equal(first.metrics.topProcesses[0].cpuPercent, 85.5);
+  assert.equal(first.metrics.topProcesses[0].memPercent, 12.5);
+  assert.equal(first.metrics.topProcesses[0].cmd, 'python train.py --gpu 0');
+  assert.equal(first.metrics.topProcesses[1].user, 'alice');
   assert.equal(first.metrics.supported, true);
 
   const second = parseMetricsBlock([
     'DFD_BEGIN 1700000003',
-    'DFD_CPU cpu 200 0 200 1600 0 0 0 0'
+    'DFD_CPU cpu 200 0 200 1600 0 0 0 0',
+    'DFD_CPUS cpu0 200 0 0 200 0 0 0 0',
+    'DFD_CPUS cpu1 20 0 0 180 0 0 0 0',
+    'DFD_CPUTOP 0|0|0',
+    'DFD_CPUTOP 1|0|1'
   ], first.cpu);
   assert.ok(Math.abs(second.metrics.cpuPercent - 20) < 1e-9);
+  assert.equal(first.metrics.cpus[0].percent, null);
+  assert.equal(second.metrics.cpus.length, 2);
+  assert.equal(second.metrics.cpus[0].index, 0);
+  assert.ok(Math.abs(second.metrics.cpus[0].percent - 50) < 1e-9);
+  assert.equal(second.metrics.cpus[0].package, 0);
+  assert.equal(second.metrics.cpus[0].coreId, 0);
+  assert.ok(Math.abs(second.metrics.cpus[1].percent - 10) < 1e-9);
+  assert.equal(second.metrics.cpus[1].coreId, 1);
+  assert.ok(second.cpu.cores, 'core samples must be carried to the next frame');
 });
 
 test('parseMetricsBlock marks non-Linux hosts unsupported', () => {
@@ -379,14 +405,14 @@ test('normalizeTempTheme clamps thresholds and falls back for invalid colors', (
   assert.equal(theme.dangerAt, 60);
   assert.equal(theme.warnAt, 55);
   assert.equal(theme.normal, '#abcdef');
-  assert.equal(theme.warn, '#f4773c');
+  assert.equal(theme.warn, '#f2994a');
   assert.equal(theme.danger, '#123456');
   assert.deepEqual(normalizeTempTheme(null), {
     warnAt: 65,
     dangerAt: 80,
-    normal: '#268461',
-    warn: '#f4773c',
-    danger: '#c64b42'
+    normal: '#21a179',
+    warn: '#f2994a',
+    danger: '#e05a54'
   });
 });
 

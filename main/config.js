@@ -24,9 +24,9 @@ function defaultConfig(dataDir) {
     tempTheme: {
       warnAt: 65,
       dangerAt: 80,
-      normal: '#268461',
-      warn: '#f4773c',
-      danger: '#c64b42'
+      normal: '#21a179',
+      warn: '#f2994a',
+      danger: '#e05a54'
     },
     sshHosts: [],
     sshForwards: []

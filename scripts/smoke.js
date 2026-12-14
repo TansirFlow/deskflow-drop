@@ -45,6 +45,10 @@ const artifacts = path.join(root, '.artifacts');
     '      printf "DFD_BEGIN %s\\n" "$(date +%s)"',
     '      echo "DFD_SYS Linux|fake-host|8"',
     '      echo "DFD_CPU cpu $((n*100)) 0 $((n*100)) $((n*800)) 0 0 0 0"',
+    '      echo "DFD_CPUS cpu0 $((n*100)) 0 0 $((n*100)) 0 0 0 0"',
+    '      echo "DFD_CPUS cpu1 $((n*10)) 0 0 $((n*90)) 0 0 0 0"',
+    '      echo "DFD_CPUTOP 0|0|0"',
+    '      echo "DFD_CPUTOP 1|0|1"',
     '      echo "DFD_MEM MemTotal: 1000 kB"',
     '      echo "DFD_MEM MemAvailable: 250 kB"',
     '      echo "DFD_LOAD 1.00 0.50 0.25 1/100 1"',
@@ -55,6 +59,8 @@ const artifacts = path.join(root, '.artifacts');
     "      printf 'DFD_DISK /dev/sdb1\\txfs\\t2000000\\t1600000\\t400000\\t80%%\\t/data\\n'",
     '      echo "DFD_GPU 0, GPU-fake-0001, 42, 1024, 8192, 50, Fake GPU"',
     "      printf 'DFD_PROC 4242\\tGPU-fake-0001\\t1024\\tpython train.py\\troot\\t/home/alice/robot\\tpython train.py --gpu 0\\n'",
+    '      echo "DFD_PS 6002 alice 12.3 1.2 /usr/bin/code --new-window"',
+    '      echo "DFD_PS 6001 root 85.5 12.5 python train.py --gpu 0"',
     '      echo "DFD_END"',
     '      sleep 0.5',
     '    done ;;',
@@ -68,7 +74,12 @@ const artifacts = path.join(root, '.artifacts');
     timeout: 30000
   });
   const mainErrors = [];
-  app.process().stderr?.on('data', (chunk) => mainErrors.push(String(chunk)));
+  app.process().stderr?.on('data', (chunk) => {
+    const text = String(chunk);
+    // macOS logs harmless CapsLock-keyboard chatter to any GUI app's stderr.
+    if (/TSM AdjustCapsLockLEDForKeyTransitionHandling|_ISSetPhysicalKeyboardCapsLockLED|IMKCFRunLoopWakeUpReliable/.test(text)) return;
+    mainErrors.push(text);
+  });
   try {
     const page = await app.firstWindow();
     console.log('STEP window');
@@ -272,6 +283,7 @@ const artifacts = path.join(root, '.artifacts');
       disk: document.querySelector('#sshDiskRing .ring-value').textContent,
       diskLabel: document.querySelector('#sshDiskRing .ring-label').textContent,
       diskDetail: document.querySelector('#sshDiskDetail').textContent,
+      cpuDetail: document.querySelector('#sshCpuDetail').textContent,
       ringWidth: getComputedStyle(document.querySelector('#sshCpuRing')).width,
       cpuTempInRing: Boolean(document.querySelector('#sshCpuRing > #sshCpuTemp')),
       memoryDetail: document.querySelector('#sshMemoryDetail').textContent,
@@ -302,7 +314,37 @@ const artifacts = path.join(root, '.artifacts');
     if (metrics.cpuTempHidden || metrics.cpuTemp !== '61°C') {
       throw new Error(`CPU 温度未正确显示：${JSON.stringify(metrics)}`);
     }
+    if (metrics.cpuDetail !== '(1.00 / 8) 核') {
+      throw new Error(`CPU 摘要文字不正确：${metrics.cpuDetail}`);
+    }
     await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-ssh-metrics.png') });
+
+    await page.click('#sshCpuCard');
+    await page.waitForSelector('#cpuDialog[open]');
+    await page.waitForFunction(() => [...document.querySelectorAll('.cpu-core')].some((node) => node.textContent.includes('%'))
+      && document.querySelectorAll('.cpu-proc-cmd').length === 2);
+    const cpuDialog = await page.evaluate(() => ({
+      loads: [...document.querySelectorAll('.cpu-load-tile strong')].map((node) => node.textContent),
+      meta: document.querySelector('#cpuDialogMeta').textContent,
+      cores: [...document.querySelectorAll('.cpu-core')].map((node) => node.textContent),
+      procs: [...document.querySelectorAll('#cpuProcList .cpu-proc-row:not(.cpu-proc-head)')].map((node) => node.textContent)
+    }));
+    if (JSON.stringify(cpuDialog.loads) !== JSON.stringify(['1.00', '0.50', '0.25'])) {
+      throw new Error(`CPU 负载详情不正确：${JSON.stringify(cpuDialog.loads)}`);
+    }
+    if (!cpuDialog.cores.some((text) => text.includes('核心 0') && text.includes('50%'))
+      || !cpuDialog.cores.some((text) => text.includes('核心 1') && text.includes('10%'))) {
+      throw new Error(`每核心负载不正确：${JSON.stringify(cpuDialog.cores)}`);
+    }
+    if (cpuDialog.procs.length !== 2
+      || !cpuDialog.procs[0].includes('85.5%') || !cpuDialog.procs[0].includes('root') || !cpuDialog.procs[0].includes('python train.py')
+      || !cpuDialog.procs[1].includes('12.3%') || !cpuDialog.procs[1].includes('alice')) {
+      throw new Error(`进程占用列表未按 CPU 降序：${JSON.stringify(cpuDialog.procs)}`);
+    }
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-cpu-details.png') });
+    await page.evaluate(() => document.querySelector('[data-close="cpuDialog"]').click());
+    await page.waitForFunction(() => !document.querySelector('#cpuDialog').open);
+    console.log('STEP cpu details');
 
     await page.click('#sshDiskCard');
     await page.waitForSelector('#diskDialog[open]');

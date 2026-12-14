@@ -52,6 +52,7 @@ const els = {
   sshHostMeta: $('#sshHostMeta'),
   sshLoadRing: $('#sshLoadRing'),
   sshLoadDetail: $('#sshLoadDetail'),
+  sshCpuCard: $('#sshCpuCard'),
   sshCpuRing: $('#sshCpuRing'),
   sshCpuTemp: $('#sshCpuTemp'),
   sshCpuDetail: $('#sshCpuDetail'),
@@ -63,6 +64,11 @@ const els = {
   diskDialog: $('#diskDialog'),
   diskMeta: $('#diskMeta'),
   diskList: $('#diskList'),
+  cpuDialog: $('#cpuDialog'),
+  cpuLoadSummary: $('#cpuLoadSummary'),
+  cpuDialogMeta: $('#cpuDialogMeta'),
+  cpuCoreList: $('#cpuCoreList'),
+  cpuProcList: $('#cpuProcList'),
   sshGpuCard: $('#sshGpuCard'),
   sshGpuValue: $('#sshGpuValue'),
   sshGpuColumnsSelect: $('#sshGpuColumnsSelect'),
@@ -160,7 +166,7 @@ let state = {
   appVersion: '',
   update: null,
   gpuColumns: 0,
-  tempTheme: { warnAt: 65, dangerAt: 80, normal: '#268461', warn: '#f4773c', danger: '#c64b42' }
+  tempTheme: { warnAt: 65, dangerAt: 80, normal: '#21a179', warn: '#f2994a', danger: '#e05a54' }
 };
 let dragDepth = 0;
 let manualMode = false;
@@ -617,7 +623,7 @@ function renderSshHosts() {
       load.textContent = '—';
     } else {
       load.textContent = `${Math.round(composite)}%`;
-      load.style.color = ringColor(composite);
+      load.style.color = ringTextColor(composite);
       load.title = `综合负载 ${Math.round(composite)}%`;
     }
     const status = document.createElement('span');
@@ -725,9 +731,9 @@ function tempColorFor(value) {
   const theme = state.tempTheme || {};
   const dangerAt = Number(theme.dangerAt) || 80;
   const warnAt = Number(theme.warnAt) || 65;
-  if (value >= dangerAt) return theme.danger || '#c64b42';
-  if (value >= warnAt) return theme.warn || '#f4773c';
-  return theme.normal || '#268461';
+  if (value >= dangerAt) return theme.danger || '#e05a54';
+  if (value >= warnAt) return theme.warn || '#f2994a';
+  return theme.normal || '#21a179';
 }
 
 function paintTempPill(element, value) {
@@ -745,9 +751,9 @@ function openTempThemeDialog() {
   const theme = state.tempTheme || {};
   els.tempWarnAt.value = theme.warnAt ?? 65;
   els.tempDangerAt.value = theme.dangerAt ?? 80;
-  els.tempNormalColor.value = theme.normal || '#268461';
-  els.tempWarnColor.value = theme.warn || '#f4773c';
-  els.tempDangerColor.value = theme.danger || '#c64b42';
+  els.tempNormalColor.value = theme.normal || '#21a179';
+  els.tempWarnColor.value = theme.warn || '#f2994a';
+  els.tempDangerColor.value = theme.danger || '#e05a54';
   els.tempThemeError.textContent = '';
   els.tempThemeDialog.showModal();
 }
@@ -764,11 +770,50 @@ function compositeLoad(metrics) {
 }
 
 const RING_REFS = new WeakMap();
+const RING_STOPS = [
+  [0, [42, 190, 145]],
+  [35, [96, 200, 120]],
+  [55, [163, 208, 90]],
+  [75, [234, 179, 60]],
+  [90, [236, 128, 82]],
+  [100, [229, 83, 88]]
+];
+
+function ringRgb(percent) {
+  const value = Math.max(0, Math.min(100, Number(percent) || 0));
+  let from = RING_STOPS[0];
+  let to = RING_STOPS[RING_STOPS.length - 1];
+  for (let index = 0; index < RING_STOPS.length - 1; index += 1) {
+    if (value >= RING_STOPS[index][0] && value <= RING_STOPS[index + 1][0]) {
+      from = RING_STOPS[index];
+      to = RING_STOPS[index + 1];
+      break;
+    }
+  }
+  const span = to[0] - from[0] || 1;
+  const ratio = (value - from[0]) / span;
+  return from[1].map((channel, index) => Math.round(channel + (to[1][index] - channel) * ratio));
+}
 
 function ringColor(percent) {
-  const value = Math.max(0, Math.min(100, Number(percent) || 0));
-  const hue = Math.round(120 - 1.2 * value);
-  return `hsl(${hue}, 68%, 42%)`;
+  return `rgb(${ringRgb(percent).join(', ')})`;
+}
+
+function ringTextColor(percent) {
+  const [r, g, b] = ringRgb(percent).map((channel) => channel / 255);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const lightness = (max + min) / 2;
+  const delta = max - min;
+  let hue = 0;
+  let saturation = 0;
+  if (delta !== 0) {
+    saturation = lightness > 0.5 ? delta / (2 - max - min) : delta / (max + min);
+    if (max === r) hue = ((g - b) / delta + (g < b ? 6 : 0)) / 6;
+    else if (max === g) hue = ((b - r) / delta + 2) / 6;
+    else hue = ((r - g) / delta + 4) / 6;
+  }
+  return `hsl(${Math.round(hue * 360)}, ${Math.round(Math.min(saturation, 0.6) * 100)}%, 40%)`;
 }
 
 function ensureRing(container, size) {
@@ -791,7 +836,7 @@ function ensureRing(container, size) {
   track.setAttribute('cy', String(center));
   track.setAttribute('r', String(radius));
   track.setAttribute('fill', 'none');
-  track.setAttribute('stroke', '#e3eaef');
+  track.setAttribute('stroke', '#e1edf1');
   track.setAttribute('stroke-width', String(stroke));
   const value = document.createElementNS(namespace, 'circle');
   value.setAttribute('cx', String(center));
@@ -867,10 +912,15 @@ function updateMetricCards(metrics) {
   els.sshCpuTemp.hidden = !Number.isFinite(cpuTemp);
   if (Number.isFinite(cpuTemp)) els.sshCpuTemp.textContent = `${cpuTemp}°C`;
   paintTempPill(els.sshCpuTemp, cpuTemp);
-  const load = metrics?.load?.length ? metrics.load.map((value) => value.toFixed(2)).join(' / ') : '—';
+  const loadValues = metrics?.load || [];
+  const load1 = loadValues[0];
+  const coreCount = metrics?.cores || (metrics?.cpus?.length || 0);
   els.sshCpuDetail.textContent = !metrics
     ? '连接后显示实时指标'
-    : supported ? `${metrics.cores || '—'} 核 · load ${load}` : '当前仅支持 Linux 指标';
+    : supported
+      ? (Number.isFinite(load1) && coreCount ? `(${load1.toFixed(2)} / ${coreCount}) 核` : coreCount ? `${coreCount} 核` : '—')
+      : '当前仅支持 Linux 指标';
+  els.sshCpuDetail.title = loadValues.length ? `1/5/15 分钟负载：${loadValues.map((value) => value.toFixed(2)).join(' / ')}` : '';
 
   updateRing(els.sshMemoryRing, memory && Number.isFinite(memory.percent) ? memory.percent : null, {
     size: 108,
@@ -900,6 +950,139 @@ function updateMetricCards(metrics) {
   if (metrics && !supported) els.sshMetricNote.textContent = '当前仅支持 Linux 主机的 /proc 指标。';
   if (els.gpuProcessDialog.open) renderGpuProcesses();
   if (els.diskDialog.open) renderDiskDetails();
+  if (els.cpuDialog.open) renderCpuDetails();
+}
+
+function openCpuDialog() {
+  if (!selectedSshHost()) return;
+  if (!els.cpuDialog.open) els.cpuDialog.showModal();
+  renderCpuDetails();
+}
+
+function renderCpuDetails() {
+  if (!els.cpuCoreList) return;
+  const host = selectedSshHost();
+  const metrics = host?.metrics;
+  const load = metrics?.load || [];
+  els.cpuLoadSummary.replaceChildren();
+  const tiles = [
+    ['1 分钟负载', load[0]],
+    ['5 分钟负载', load[1]],
+    ['15 分钟负载', load[2]]
+  ];
+  for (const [label, value] of tiles) {
+    const tile = document.createElement('div');
+    tile.className = 'cpu-load-tile';
+    const name = document.createElement('span');
+    name.textContent = label;
+    const number = document.createElement('strong');
+    number.textContent = Number.isFinite(value) ? value.toFixed(2) : '—';
+    tile.append(name, number);
+    els.cpuLoadSummary.append(tile);
+  }
+  const cpus = metrics?.cpus || [];
+  const tempText = Number.isFinite(metrics?.cpuTemperatureC) ? `${metrics.cpuTemperatureC}°C` : '—';
+  els.cpuDialogMeta.textContent = metrics
+    ? `${host?.name || ''} · ${metrics.cores || cpus.length || '—'} 个逻辑核心 · 温度 ${tempText}`
+    : '请先连接主机';
+  renderCpuProcesses(metrics);
+  els.cpuCoreList.replaceChildren();
+  if (!cpus.length) {
+    const empty = document.createElement('div');
+    empty.className = 'disk-empty';
+    empty.textContent = metrics ? '没有检测到每个核心的数据' : '连接后显示实时数据';
+    els.cpuCoreList.append(empty);
+    return;
+  }
+  const byPackage = new Map();
+  for (const cpu of cpus) {
+    const key = cpu.package === null || cpu.package === undefined ? 0 : cpu.package;
+    if (!byPackage.has(key)) byPackage.set(key, []);
+    byPackage.get(key).push(cpu);
+  }
+  const packages = [...byPackage.keys()].sort((a, b) => a - b);
+  for (const packageId of packages) {
+    const title = document.createElement('div');
+    title.className = 'cpu-group-title';
+    title.textContent = packages.length > 1 ? `CPU ${packageId}` : '核心负载';
+    els.cpuCoreList.append(title);
+    const grid = document.createElement('div');
+    grid.className = 'cpu-core-grid';
+    for (const cpu of byPackage.get(packageId)) {
+      const percent = Number.isFinite(cpu.percent) ? cpu.percent : null;
+      const cell = document.createElement('div');
+      cell.className = 'cpu-core';
+      const head = document.createElement('div');
+      head.className = 'cpu-core-head';
+      const label = document.createElement('span');
+      label.textContent = `核心 ${cpu.index}`;
+      const value = document.createElement('b');
+      value.textContent = percent === null ? '—' : `${percent.toFixed(0)}%`;
+      head.append(label, value);
+      const track = document.createElement('div');
+      track.className = 'cpu-core-track';
+      const fill = document.createElement('div');
+      fill.className = 'cpu-core-fill';
+      if (percent !== null) {
+        fill.style.width = `${Math.max(0, Math.min(100, percent))}%`;
+        fill.style.background = ringColor(percent);
+      }
+      track.append(fill);
+      cell.append(head, track);
+      grid.append(cell);
+    }
+    els.cpuCoreList.append(grid);
+  }
+}
+
+function renderCpuProcesses(metrics) {
+  if (!els.cpuProcList) return;
+  const scrollTop = els.cpuProcList.scrollTop;
+  els.cpuProcList.replaceChildren();
+  const processes = [...(metrics?.topProcesses || [])]
+    .sort((a, b) => (Number(b.cpuPercent) || 0) - (Number(a.cpuPercent) || 0));
+  if (!processes.length) {
+    const empty = document.createElement('div');
+    empty.className = 'disk-empty';
+    empty.textContent = metrics ? '没有获取到进程占用数据' : '连接后显示实时数据';
+    els.cpuProcList.append(empty);
+    return;
+  }
+  const head = document.createElement('div');
+  head.className = 'cpu-proc-row cpu-proc-head';
+  for (const text of ['CPU', 'PID', '账户', '内存', '命令']) {
+    const cell = document.createElement('span');
+    cell.textContent = text;
+    head.append(cell);
+  }
+  els.cpuProcList.append(head);
+  for (const proc of processes) {
+    const row = document.createElement('div');
+    row.className = 'cpu-proc-row';
+    const cpu = document.createElement('b');
+    cpu.className = 'cpu-proc-cpu';
+    const dot = document.createElement('i');
+    dot.className = 'cpu-proc-dot';
+    const cpuPercent = Number(proc.cpuPercent) || 0;
+    dot.style.background = ringColor(cpuPercent);
+    cpu.append(dot, document.createTextNode(`${cpuPercent.toFixed(1)}%`));
+    const pid = document.createElement('span');
+    pid.className = 'cpu-proc-pid';
+    pid.textContent = proc.pid ?? '—';
+    const user = document.createElement('span');
+    user.className = 'cpu-proc-user';
+    user.textContent = proc.user || '—';
+    const mem = document.createElement('span');
+    mem.className = 'cpu-proc-mem';
+    mem.textContent = `${(Number(proc.memPercent) || 0).toFixed(1)}%`;
+    const cmd = document.createElement('span');
+    cmd.className = 'cpu-proc-cmd';
+    cmd.textContent = proc.cmd || '—';
+    cmd.title = proc.cmd || '';
+    row.append(cpu, pid, user, mem, cmd);
+    els.cpuProcList.append(row);
+  }
+  els.cpuProcList.scrollTop = scrollTop;
 }
 
 function createGpuCard(gpu) {
@@ -1824,6 +2007,13 @@ function bindEvents() {
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       openDiskDialog();
+    }
+  });
+  els.sshCpuCard.addEventListener('click', openCpuDialog);
+  els.sshCpuCard.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      openCpuDialog();
     }
   });
   els.sshForwardDirection.addEventListener('change', updateSshForwardHint);

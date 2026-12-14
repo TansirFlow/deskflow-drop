@@ -31,9 +31,15 @@ function buildMonitorScript(intervalSeconds = DEFAULT_REFRESH_SECONDS) {
     "  printf 'DFD_BEGIN %s\\n' \"$(date +%s)\"",
     "  printf 'DFD_SYS %s|%s|%s\\n' \"$(uname -s)\" \"$(hostname)\" \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"",
     "  head -n 1 /proc/stat 2>/dev/null | sed 's/^/DFD_CPU /'",
+    "  grep -E '^cpu[0-9]+ ' /proc/stat 2>/dev/null | sed 's/^/DFD_CPUS /'",
+    '  for core in /sys/devices/system/cpu/cpu[0-9]*; do',
+    '    [ -r "$core/topology/physical_package_id" ] || continue',
+    "    printf 'DFD_CPUTOP %s|%s|%s\\n' \"${core##*/cpu}\" \"$(cat \"$core/topology/physical_package_id\" 2>/dev/null)\" \"$(cat \"$core/topology/core_id\" 2>/dev/null)\"",
+    '  done',
     "  grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo 2>/dev/null | sed 's/^/DFD_MEM /'",
     "  printf 'DFD_LOAD %s\\n' \"$(cat /proc/loadavg 2>/dev/null)\"",
     "  printf 'DFD_UPTIME %s\\n' \"$(cut -d' ' -f1 /proc/uptime 2>/dev/null)\"",
+    "  ps -eo pid=,user=,pcpu=,pmem=,args= --sort=-pcpu 2>/dev/null | head -n 15 | sed 's/^ */DFD_PS /'",
     "  df -P -k -T 2>/dev/null | awk 'NR>1 { printf \"DFD_DISK %s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\", $1, $2, $3, $4, $5, $6, $7 }'",
     '  for zone in /sys/class/thermal/thermal_zone*; do',
     '    [ -r "$zone/temp" ] || continue',
@@ -168,9 +174,9 @@ function extractHostKeyError(stderr, knownHostsText) {
 const DEFAULT_TEMP_THEME = {
   warnAt: 65,
   dangerAt: 80,
-  normal: '#268461',
-  warn: '#f4773c',
-  danger: '#c64b42'
+  normal: '#21a179',
+  warn: '#f2994a',
+  danger: '#e05a54'
 };
 
 function normalizeColor(value, fallback) {
@@ -431,6 +437,8 @@ function parseMetricsBlock(lines, previousCpu) {
     cores: null,
     cpuPercent: null,
     cpuTemperatureC: null,
+    cpus: [],
+    topProcesses: [],
     load: [],
     uptimeSeconds: null,
     memory: null,
@@ -440,6 +448,9 @@ function parseMetricsBlock(lines, previousCpu) {
     supported: true
   };
   let cpuSample = null;
+  const coreLines = [];
+  const coreTopology = new Map();
+  const previousCores = (previousCpu && previousCpu.cores) || null;
   const memLines = [];
   const temps = [];
 
@@ -454,6 +465,23 @@ function parseMetricsBlock(lines, previousCpu) {
       result.cores = Number(cores) || null;
     } else if (line.startsWith('DFD_CPU ')) {
       cpuSample = parseStat(line.slice(8));
+    } else if (line.startsWith('DFD_CPUS ')) {
+      const match = line.slice(9).trim().match(/^cpu(\d+)\s+(.+)$/);
+      if (match) {
+        const sample = parseStat(`cpu ${match[2]}`);
+        if (sample) coreLines.push({ index: Number(match[1]), sample });
+      }
+    } else if (line.startsWith('DFD_CPUTOP ')) {
+      const [indexText, packageText, coreText] = line.slice(11).split('|');
+      const index = Number(indexText);
+      if (Number.isInteger(index)) {
+        const packageId = Number(packageText);
+        const coreId = Number(coreText);
+        coreTopology.set(index, {
+          package: Number.isFinite(packageId) ? packageId : null,
+          coreId: Number.isFinite(coreId) ? coreId : null
+        });
+      }
     } else if (line.startsWith('DFD_MEM ')) {
       memLines.push(line.slice(8));
     } else if (line.startsWith('DFD_LOAD ')) {
@@ -461,6 +489,17 @@ function parseMetricsBlock(lines, previousCpu) {
     } else if (line.startsWith('DFD_UPTIME ')) {
       const seconds = Number(line.slice(11).trim());
       if (Number.isFinite(seconds)) result.uptimeSeconds = seconds;
+    } else if (line.startsWith('DFD_PS ')) {
+      const match = line.slice(7).trim().match(/^(\d+)\s+(\S+)\s+([0-9.]+)\s+([0-9.]+)\s+(.*)$/);
+      if (match) {
+        result.topProcesses.push({
+          pid: Number(match[1]),
+          user: match[2],
+          cpuPercent: Number(match[3]),
+          memPercent: Number(match[4]),
+          cmd: match[5].slice(0, 240)
+        });
+      }
     } else if (line.startsWith('DFD_DISK ')) {
       const fields = line.slice(9).split('\t').map((part) => part.trim());
       if (fields.length >= 7) {
@@ -546,6 +585,28 @@ function parseMetricsBlock(lines, previousCpu) {
     result.cpuTemperatureC = Math.round(Math.max(...pool.map((item) => item.celsius)));
   }
 
+  const coreSamples = {};
+  if (coreLines.length) {
+    coreLines.sort((a, b) => a.index - b.index);
+    for (const { index, sample } of coreLines) {
+      const previous = previousCores ? previousCores[index] : null;
+      let percent = null;
+      if (previous) {
+        const totalDelta = sample.total - previous.total;
+        const idleDelta = sample.idle - previous.idle;
+        if (totalDelta > 0) percent = Math.max(0, Math.min(100, (1 - idleDelta / totalDelta) * 100));
+      }
+      const topo = coreTopology.get(index) || {};
+      result.cpus.push({
+        index,
+        percent,
+        package: topo.package ?? null,
+        coreId: topo.coreId ?? null
+      });
+      coreSamples[index] = sample;
+    }
+  }
+
   if (cpuSample && previousCpu) {
     const totalDelta = cpuSample.total - previousCpu.total;
     const idleDelta = cpuSample.idle - previousCpu.idle;
@@ -569,7 +630,11 @@ function parseMetricsBlock(lines, previousCpu) {
     };
   }
 
-  return { metrics: result, cpu: cpuSample };
+  const hasCores = coreLines.length > 0;
+  const nextCpu = cpuSample
+    ? (hasCores ? { ...cpuSample, cores: coreSamples } : cpuSample)
+    : (hasCores ? { cores: coreSamples } : null);
+  return { metrics: result, cpu: nextCpu };
 }
 
 module.exports = {
