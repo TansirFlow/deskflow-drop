@@ -56,6 +56,7 @@ const els = {
   sshCpuRing: $('#sshCpuRing'),
   sshCpuTemp: $('#sshCpuTemp'),
   sshCpuDetail: $('#sshCpuDetail'),
+  sshMemoryCard: $('#sshMemoryCard'),
   sshMemoryRing: $('#sshMemoryRing'),
   sshMemoryDetail: $('#sshMemoryDetail'),
   sshDiskCard: $('#sshDiskCard'),
@@ -64,6 +65,10 @@ const els = {
   diskDialog: $('#diskDialog'),
   diskMeta: $('#diskMeta'),
   diskList: $('#diskList'),
+  memoryDialog: $('#memoryDialog'),
+  memoryDialogMeta: $('#memoryDialogMeta'),
+  memoryDimmList: $('#memoryDimmList'),
+  memoryControllerList: $('#memoryControllerList'),
   cpuDialog: $('#cpuDialog'),
   cpuLoadSummary: $('#cpuLoadSummary'),
   cpuDialogMeta: $('#cpuDialogMeta'),
@@ -172,6 +177,8 @@ let dragDepth = 0;
 let manualMode = false;
 let selectedPeerId = '';
 let sshSelectedId = '';
+let cpuDetailMetrics = null;
+let cpuDetailHostId = '';
 let sshEditingId = '';
 let sshForwardEditingId = '';
 let sshHostKeySelectedId = '';
@@ -568,6 +575,11 @@ function selectedSshHost() {
   return state.sshHosts.find((host) => host.id === sshSelectedId) || null;
 }
 
+function closeHostDetailDialogs() {
+  if (els.cpuDialog.open) els.cpuDialog.close();
+  if (els.memoryDialog.open) els.memoryDialog.close();
+}
+
 function sshStatusLabel(status) {
   return { offline: '未连接', connecting: '连接中', online: '在线', error: '失败' }[status] || status;
 }
@@ -636,6 +648,7 @@ function renderSshHosts() {
     grip.draggable = true;
     item.append(dot, copy, load, status, grip);
     item.addEventListener('click', () => {
+      if (host.id !== sshSelectedId) closeHostDetailDialogs();
       sshSelectedId = host.id;
       renderSsh();
     });
@@ -950,19 +963,41 @@ function updateMetricCards(metrics) {
   if (metrics && !supported) els.sshMetricNote.textContent = '当前仅支持 Linux 主机的 /proc 指标。';
   if (els.gpuProcessDialog.open) renderGpuProcesses();
   if (els.diskDialog.open) renderDiskDetails();
-  if (els.cpuDialog.open) renderCpuDetails();
 }
 
 function openCpuDialog() {
-  if (!selectedSshHost()) return;
+  const host = selectedSshHost();
+  if (!host) return;
   if (!els.cpuDialog.open) els.cpuDialog.showModal();
-  renderCpuDetails();
+  cpuDetailMetrics = null;
+  cpuDetailHostId = host.id;
+  renderCpuDetails(null);
+  els.cpuDialogMeta.textContent = `${host.name || ''} · 正在采样 CPU 与进程…`;
+  window.deskflow.startSshCpuDetails(host.id).catch((error) => {
+    if (els.cpuDialog.open && cpuDetailHostId === host.id) {
+      els.cpuDialogMeta.textContent = `${host.name || ''} · 读取失败：${error?.message || error}`;
+    }
+  });
 }
 
-function renderCpuDetails() {
+function handleCpuDetail(payload) {
+  if (!payload || !payload.hostId || !els.cpuDialog.open) return;
+  const host = selectedSshHost();
+  if (payload.hostId !== cpuDetailHostId || payload.hostId !== host?.id) return;
+  if (payload.error) {
+    els.cpuDialogMeta.textContent = `${host?.name || ''} · 读取失败：${payload.error}`;
+    return;
+  }
+  if (!payload.metrics) return;
+  cpuDetailMetrics = payload.metrics;
+  renderCpuDetails(cpuDetailMetrics);
+}
+
+function renderCpuDetails(detailMetrics) {
   if (!els.cpuCoreList) return;
   const host = selectedSshHost();
-  const metrics = host?.metrics;
+  const ready = Boolean(detailMetrics || cpuDetailMetrics);
+  const metrics = detailMetrics || cpuDetailMetrics || host?.metrics || null;
   const load = metrics?.load || [];
   els.cpuLoadSummary.replaceChildren();
   const tiles = [
@@ -985,12 +1020,12 @@ function renderCpuDetails() {
   els.cpuDialogMeta.textContent = metrics
     ? `${host?.name || ''} · ${metrics.cores || cpus.length || '—'} 个逻辑核心 · 温度 ${tempText}`
     : '请先连接主机';
-  renderCpuProcesses(metrics);
+  renderCpuProcesses(metrics, ready);
   els.cpuCoreList.replaceChildren();
   if (!cpus.length) {
     const empty = document.createElement('div');
     empty.className = 'disk-empty';
-    empty.textContent = metrics ? '没有检测到每个核心的数据' : '连接后显示实时数据';
+    empty.textContent = ready ? '没有检测到每个核心的数据' : '正在读取核心与进程数据…';
     els.cpuCoreList.append(empty);
     return;
   }
@@ -1035,7 +1070,7 @@ function renderCpuDetails() {
   }
 }
 
-function renderCpuProcesses(metrics) {
+function renderCpuProcesses(metrics, ready = true) {
   if (!els.cpuProcList) return;
   const scrollTop = els.cpuProcList.scrollTop;
   els.cpuProcList.replaceChildren();
@@ -1044,7 +1079,7 @@ function renderCpuProcesses(metrics) {
   if (!processes.length) {
     const empty = document.createElement('div');
     empty.className = 'disk-empty';
-    empty.textContent = metrics ? '没有获取到进程占用数据' : '连接后显示实时数据';
+    empty.textContent = ready ? '没有获取到进程占用数据' : '正在读取进程数据…';
     els.cpuProcList.append(empty);
     return;
   }
@@ -1083,6 +1118,105 @@ function renderCpuProcesses(metrics) {
     els.cpuProcList.append(row);
   }
   els.cpuProcList.scrollTop = scrollTop;
+}
+
+let memoryDetailsSeq = 0;
+
+function memoryEmptyState(text) {
+  const node = document.createElement('div');
+  node.className = 'disk-empty';
+  node.textContent = text;
+  return node;
+}
+
+async function openMemoryDialog() {
+  const host = selectedSshHost();
+  if (!host) return;
+  if (!els.memoryDialog.open) els.memoryDialog.showModal();
+  const seq = ++memoryDetailsSeq;
+  els.memoryDialogMeta.textContent = `${host.name || ''} · 正在读取内存条信息…`;
+  els.memoryDimmList.replaceChildren(memoryEmptyState('读取中…'));
+  els.memoryControllerList.replaceChildren();
+  try {
+    const details = await window.deskflow.sshMemoryDetails(host.id);
+    if (seq !== memoryDetailsSeq || !els.memoryDialog.open) return;
+    renderMemoryDetails(host, details);
+  } catch (error) {
+    if (seq !== memoryDetailsSeq || !els.memoryDialog.open) return;
+    els.memoryDialogMeta.textContent = `${host.name || ''} · 读取失败`;
+    els.memoryDimmList.replaceChildren(memoryEmptyState(error?.message || '读取失败'));
+  }
+}
+
+function renderMemoryDetails(host, details) {
+  const dimms = details?.dimms || [];
+  const total = dimms.reduce((sum, dimm) => sum + (dimm.sizeBytes || 0), 0);
+  const sourceLabel = details?.source === 'dmi' ? 'SMBIOS' : details?.source === 'edac' ? 'EDAC' : '';
+  els.memoryDialogMeta.textContent = dimms.length
+    ? `${host?.name || ''} · 共 ${dimms.length} 条 / ${formatBytes(total)}${sourceLabel ? ` · 来源 ${sourceLabel}` : ''}`
+    : `${host?.name || ''} · 未检测到内存条信息`;
+  els.memoryDimmList.replaceChildren();
+  if (!dimms.length) {
+    els.memoryDimmList.append(memoryEmptyState('该主机没有暴露内存条信息'));
+  } else {
+    const head = document.createElement('div');
+    head.className = 'memory-row memory-head';
+    for (const text of ['插槽', '容量', '类型', '频率', '厂商 / 型号', 'ECC']) {
+      const cell = document.createElement('span');
+      cell.textContent = text;
+      head.append(cell);
+    }
+    els.memoryDimmList.append(head);
+    for (const dimm of dimms) {
+      const row = document.createElement('div');
+      row.className = 'memory-row';
+      const slot = document.createElement('span');
+      slot.className = 'memory-slot';
+      slot.textContent = dimm.locator || '—';
+      slot.title = [dimm.locator, dimm.bank].filter(Boolean).join(' · ');
+      const size = document.createElement('b');
+      size.className = 'memory-size';
+      size.textContent = formatBytes(dimm.sizeBytes || 0);
+      const type = document.createElement('span');
+      type.className = 'memory-type';
+      type.textContent = dimm.type || '—';
+      const speed = document.createElement('span');
+      speed.className = 'memory-speed';
+      speed.textContent = dimm.speed || '—';
+      const vendor = document.createElement('span');
+      vendor.className = 'memory-vendor';
+      const vendorText = [dimm.manufacturer, dimm.partNumber]
+        .filter((part) => part && !/^unknown$/i.test(part))
+        .join(' ');
+      vendor.textContent = vendorText || '—';
+      vendor.title = vendorText;
+      const ecc = document.createElement('span');
+      ecc.className = 'memory-ecc';
+      if (dimm.ecc === true) {
+        ecc.textContent = 'ECC';
+      } else if (dimm.ecc === false) {
+        ecc.textContent = '非 ECC';
+        ecc.classList.add('off');
+      } else {
+        ecc.textContent = '—';
+        ecc.classList.add('off');
+      }
+      if (Number.isFinite(dimm.correctable) || Number.isFinite(dimm.uncorrectable)) {
+        ecc.title = `CE ${Number.isFinite(dimm.correctable) ? dimm.correctable : '—'} / UE ${Number.isFinite(dimm.uncorrectable) ? dimm.uncorrectable : '—'}`;
+      }
+      row.append(slot, size, type, speed, vendor, ecc);
+      els.memoryDimmList.append(row);
+    }
+  }
+  els.memoryControllerList.replaceChildren();
+  for (const controller of details?.controllers || []) {
+    const chip = document.createElement('span');
+    chip.className = 'memory-controller';
+    chip.textContent = `${controller.controller} · CE ${Number.isFinite(controller.correctable) ? controller.correctable : '—'} / UE ${Number.isFinite(controller.uncorrectable) ? controller.uncorrectable : '—'}`;
+    chip.title = 'CE 为可纠正的 ECC 错误，UE 为不可纠正错误';
+    if ((controller.correctable || 0) > 0 || (controller.uncorrectable || 0) > 0) chip.classList.add('has-errors');
+    els.memoryControllerList.append(chip);
+  }
 }
 
 function createGpuCard(gpu) {
@@ -1791,6 +1925,7 @@ function bindEvents() {
     els.sshHostSubmit.setAttribute('aria-busy', 'true');
     try {
       const host = await api.saveSshHost(sshHostPayload());
+      if (host.id !== sshSelectedId) closeHostDetailDialogs();
       sshSelectedId = host.id;
       els.sshHostDialog.close();
       toast(editing ? '主机已更新' : '主机已添加', 'success');
@@ -1841,6 +1976,7 @@ function bindEvents() {
     if (!host || !confirm(`删除 SSH 主机「${host.name}」及其转发规则？`)) return;
     try {
       await api.deleteSshHost(host.id);
+      closeHostDetailDialogs();
       sshSelectedId = '';
       toast('主机已删除');
       renderSsh();
@@ -2015,6 +2151,20 @@ function bindEvents() {
       event.preventDefault();
       openCpuDialog();
     }
+  });
+  els.sshMemoryCard.addEventListener('click', openMemoryDialog);
+  els.sshMemoryCard.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      openMemoryDialog();
+    }
+  });
+  els.cpuDialog.addEventListener('close', () => {
+    if (!cpuDetailHostId) return;
+    const hostId = cpuDetailHostId;
+    cpuDetailHostId = '';
+    cpuDetailMetrics = null;
+    window.deskflow.stopSshCpuDetails(hostId).catch(() => {});
   });
   els.sshForwardDirection.addEventListener('change', updateSshForwardHint);
   for (const input of [els.sshForwardBindHost, els.sshForwardBindPort, els.sshForwardTargetHost, els.sshForwardTargetPort]) {
@@ -2195,6 +2345,7 @@ async function start() {
       if (state.update) applyUpdate(state.update);
     });
     if (api.onSshUpdate) api.onSshUpdate(applySshUpdate);
+    if (api.onSshCpuDetail) api.onSshCpuDetail(handleCpuDetail);
     if (api.onUpdate) api.onUpdate(applyUpdate);
     loadNotes();
   } catch (error) {

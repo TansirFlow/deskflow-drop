@@ -10,9 +10,13 @@ const {
   validateHostInput,
   validateForwardInput,
   buildMonitorArgs,
+  buildMonitorScript,
+  buildMemoryArgs,
+  buildDetailMonitorArgs,
   buildForwardArgs,
   parseStat,
   parseGpu,
+  parseMemoryDetails,
   parseMetricsBlock,
   parseJumpSpec,
   sshKnownHostKeys,
@@ -260,6 +264,39 @@ test('decorateHostKeyInfo tells a jump host change from a target change', () => 
   assert.equal(comma.changedRole, 'target');
 });
 
+test('consumeOutput keeps the aggregate CPU line on many-core hosts', () => {
+  const manager = new SshManager({ dataDir: '/tmp' }, { knownHostsPath: '/tmp/kh-manycores' });
+  manager.emitUpdate = () => {};
+  manager.startAutoForwards = () => {};
+  const conn = {
+    hostId: 'big',
+    buffer: '',
+    block: [],
+    blockOverflow: false,
+    lastCpu: null,
+    wasOnline: true,
+    metrics: null,
+    status: 'connecting'
+  };
+  const frame = (nonIdle, idle) => {
+    const lines = [
+      'DFD_BEGIN 1',
+      'DFD_SYS Linux|big|104',
+      `DFD_CPU cpu ${nonIdle} 0 0 ${idle} 0 0 0 0`
+    ];
+    for (let index = 0; index < 104; index += 1) lines.push(`DFD_CPUS cpu${index} ${nonIdle} 0 0 ${idle} 0 0 0 0`);
+    for (let index = 0; index < 104; index += 1) lines.push(`DFD_CPUTOP ${index}|0|${index}`);
+    lines.push('DFD_MEM MemTotal: 1000 kB', 'DFD_MEM MemAvailable: 500 kB');
+    lines.push('DFD_LOAD 1.00 1.00 1.00 7/100 1', 'DFD_UPTIME 10.0', 'DFD_END');
+    return `${lines.join('\n')}\n`;
+  };
+  manager.consumeOutput(conn, frame(100, 900));
+  manager.consumeOutput(conn, frame(200, 1800));
+  assert.equal(conn.metrics.cores, 104);
+  assert.equal(conn.metrics.cpus.length, 104);
+  assert.ok(Math.abs(conn.metrics.cpuPercent - 10) < 1e-9);
+});
+
 test('buildForwardArgs brackets IPv6 addresses and parseGpu handles N/A fields', () => {
   const host = validateHostInput({ host: 'example.com', authType: 'agent' });
   const ipv6Rule = validateForwardInput({
@@ -397,6 +434,99 @@ test('reorderHosts persists the new order and ignores unknown ids', () => {
   const manager = new SshManager(store, { knownHostsPath: '/tmp/ssh_known_hosts_reorder' });
   manager.reorderHosts(['c', 'unknown', 'a']);
   assert.deepEqual(config.sshHosts.map((host) => host.id), ['c', 'a', 'b']);
+});
+
+test('parseMemoryDetails prefers SMBIOS slots and falls back to EDAC', () => {
+  const details = parseMemoryDetails([
+    'DFD_MEMINFO',
+    'DFD_DMI # dmidecode 3.5',
+    'DFD_DMI Getting SMBIOS data from sysfs.',
+    'DFD_DMI SMBIOS 3.3.0 present.',
+    'DFD_DMI ',
+    'DFD_DMI Handle 0x000A, DMI type 17, 92 bytes',
+    'DFD_DMI Memory Device',
+    'DFD_DMI \tTotal Width: 72 bits',
+    'DFD_DMI \tData Width: 64 bits',
+    'DFD_DMI \tSize: 32 GB',
+    'DFD_DMI \tLocator: CPU0_DIMM_A1',
+    'DFD_DMI \tBank Locator: NODE 0',
+    'DFD_DMI \tType: DDR4',
+    'DFD_DMI \tSpeed: 3200 MT/s',
+    'DFD_DMI \tManufacturer: Samsung',
+    'DFD_DMI \tPart Number: M393A4K40DB3-CWE',
+    'DFD_DMI \tRank: 2',
+    'DFD_DMI \tConfigured Memory Speed: 2933 MT/s',
+    'DFD_DMI ',
+    'DFD_DMI Handle 0x000B, DMI type 17, 92 bytes',
+    'DFD_DMI Memory Device',
+    'DFD_DMI \tSize: No Module Installed',
+    'DFD_DMI \tLocator: CPU0_DIMM_A2',
+    'DFD_DMI ',
+    'DFD_DMI Handle 0x000C, DMI type 17, 92 bytes',
+    'DFD_DMI Memory Device',
+    'DFD_DMI \tTotal Width: 64 bits',
+    'DFD_DMI \tData Width: 64 bits',
+    'DFD_DMI \tSize: 16384 MB',
+    'DFD_DMI \tLocator: CPU1_DIMM_A1',
+    'DFD_DMI \tType: DDR4',
+    'DFD_DMI \tSpeed: Unknown',
+    'DFD_DMI \tManufacturer: Unknown',
+    'DFD_DMI \tPart Number: Unknown',
+    'DFD_DMI ',
+    'DFD_DMIEND',
+    'DFD_EDACMC mc0\t3\t1',
+    'DFD_EDAC mc0\tCPU_SrcID#0_MC#0_Chan#0_DIMM#0\t32768\t0\t0',
+    'DFD_MEMEND'
+  ]);
+  assert.equal(details.source, 'dmi');
+  assert.equal(details.dimms.length, 2);
+  assert.equal(details.dimms[0].locator, 'CPU0_DIMM_A1');
+  assert.equal(details.dimms[0].sizeBytes, 32 * 1024 ** 3);
+  assert.equal(details.dimms[0].type, 'DDR4');
+  assert.equal(details.dimms[0].speed, '2933 MT/s');
+  assert.equal(details.dimms[0].manufacturer, 'Samsung');
+  assert.equal(details.dimms[0].partNumber, 'M393A4K40DB3-CWE');
+  assert.equal(details.dimms[0].ecc, true);
+  assert.equal(details.dimms[1].locator, 'CPU1_DIMM_A1');
+  assert.equal(details.dimms[1].sizeBytes, 16384 * 1024 ** 2);
+  assert.equal(details.dimms[1].speed, '');
+  assert.equal(details.dimms[1].ecc, false);
+  assert.deepEqual(details.controllers, [{ controller: 'mc0', correctable: 3, uncorrectable: 1 }]);
+
+  const edacOnly = parseMemoryDetails([
+    'DFD_MEMINFO',
+    'DFD_DMIEND',
+    'DFD_EDACMC mc0\t0\t0',
+    'DFD_EDAC mc0\tCPU_SrcID#0_MC#0_Chan#0_DIMM#0\t32768\t0\t0',
+    'DFD_EDAC mc0\tCPU_SrcID#0_MC#0_Chan#1_DIMM#0\t32768\t0\t0',
+    'DFD_MEMEND'
+  ]);
+  assert.equal(edacOnly.source, 'edac');
+  assert.equal(edacOnly.dimms.length, 2);
+  assert.equal(edacOnly.dimms[0].locator, 'CPU_SrcID#0_MC#0_Chan#0_DIMM#0');
+  assert.equal(edacOnly.dimms[0].sizeBytes, 32 * 1024 ** 3);
+});
+
+test('buildMemoryArgs sends the fixed memory probe script', () => {
+  const host = validateHostInput({ host: 'target.local', authType: 'agent' });
+  const args = buildMemoryArgs(host, '/tmp/kh');
+  assert.ok(args.includes('target.local'));
+  assert.ok(args[args.length - 1].includes('DFD_MEMINFO'));
+  assert.ok(args[args.length - 1].includes('DFD_EDAC'));
+});
+
+test('buildDetailMonitorArgs keeps heavy sampling out of the base monitor', () => {
+  const base = buildMonitorScript(3);
+  assert.ok(!base.includes('DFD_CPUS'));
+  assert.ok(!base.includes('DFD_CPUTOP'));
+  assert.ok(!base.includes('DFD_PS'));
+  const host = validateHostInput({ host: 'target.local', authType: 'agent' });
+  const args = buildDetailMonitorArgs(host, '/tmp/kh', 5);
+  const script = args[args.length - 1];
+  assert.ok(script.includes('DFD_CPUS'));
+  assert.ok(script.includes('DFD_CPUTOP'));
+  assert.ok(script.includes('DFD_PS'));
+  assert.ok(script.includes('sleep 5'));
 });
 
 test('normalizeTempTheme clamps thresholds and falls back for invalid colors', () => {

@@ -31,15 +31,9 @@ function buildMonitorScript(intervalSeconds = DEFAULT_REFRESH_SECONDS) {
     "  printf 'DFD_BEGIN %s\\n' \"$(date +%s)\"",
     "  printf 'DFD_SYS %s|%s|%s\\n' \"$(uname -s)\" \"$(hostname)\" \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"",
     "  head -n 1 /proc/stat 2>/dev/null | sed 's/^/DFD_CPU /'",
-    "  grep -E '^cpu[0-9]+ ' /proc/stat 2>/dev/null | sed 's/^/DFD_CPUS /'",
-    '  for core in /sys/devices/system/cpu/cpu[0-9]*; do',
-    '    [ -r "$core/topology/physical_package_id" ] || continue',
-    "    printf 'DFD_CPUTOP %s|%s|%s\\n' \"${core##*/cpu}\" \"$(cat \"$core/topology/physical_package_id\" 2>/dev/null)\" \"$(cat \"$core/topology/core_id\" 2>/dev/null)\"",
-    '  done',
     "  grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo 2>/dev/null | sed 's/^/DFD_MEM /'",
     "  printf 'DFD_LOAD %s\\n' \"$(cat /proc/loadavg 2>/dev/null)\"",
     "  printf 'DFD_UPTIME %s\\n' \"$(cut -d' ' -f1 /proc/uptime 2>/dev/null)\"",
-    "  ps -eo pid=,user=,pcpu=,pmem=,args= --sort=-pcpu 2>/dev/null | head -n 15 | sed 's/^ */DFD_PS /'",
     "  df -P -k -T 2>/dev/null | awk 'NR>1 { printf \"DFD_DISK %s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\", $1, $2, $3, $4, $5, $6, $7 }'",
     '  for zone in /sys/class/thermal/thermal_zone*; do',
     '    [ -r "$zone/temp" ] || continue',
@@ -67,6 +61,35 @@ function buildMonitorScript(intervalSeconds = DEFAULT_REFRESH_SECONDS) {
 }
 
 const MONITOR_SCRIPT = buildMonitorScript(DEFAULT_REFRESH_SECONDS);
+
+// Heavy per-core and per-process sampling only runs while the CPU dialog is
+// open; it starts and stops with the dialog.
+function buildDetailMonitorScript(intervalSeconds = DEFAULT_REFRESH_SECONDS) {
+  const seconds = normalizeRefreshInterval(intervalSeconds);
+  return [
+    '# DFD_CPUDETAIL monitor',
+    'while :; do',
+    "  printf 'DFD_BEGIN %s\\n' \"$(date +%s)\"",
+    "  printf 'DFD_SYS %s|%s|%s\\n' \"$(uname -s)\" \"$(hostname)\" \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"",
+    "  head -n 1 /proc/stat 2>/dev/null | sed 's/^/DFD_CPU /'",
+    "  grep -E '^cpu[0-9]+ ' /proc/stat 2>/dev/null | sed 's/^/DFD_CPUS /'",
+    '  for core in /sys/devices/system/cpu/cpu[0-9]*; do',
+    '    [ -r "$core/topology/physical_package_id" ] || continue',
+    "    printf 'DFD_CPUTOP %s|%s|%s\\n' \"${core##*/cpu}\" \"$(cat \"$core/topology/physical_package_id\" 2>/dev/null)\" \"$(cat \"$core/topology/core_id\" 2>/dev/null)\"",
+    '  done',
+    "  grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null | sed 's/^/DFD_MEM /'",
+    "  printf 'DFD_LOAD %s\\n' \"$(cat /proc/loadavg 2>/dev/null)\"",
+    "  printf 'DFD_UPTIME %s\\n' \"$(cut -d' ' -f1 /proc/uptime 2>/dev/null)\"",
+    "  ps -eo pid=,user=,pcpu=,pmem=,args= --sort=-pcpu 2>/dev/null | head -n 15 | sed 's/^ */DFD_PS /'",
+    '  for zone in /sys/class/thermal/thermal_zone*; do',
+    '    [ -r "$zone/temp" ] || continue',
+    "    printf 'DFD_TEMP %s|%s\\n' \"$(cat \"$zone/type\" 2>/dev/null)\" \"$(cat \"$zone/temp\" 2>/dev/null)\"",
+    '  done',
+    '  echo DFD_END',
+    `  sleep ${seconds}`,
+    'done'
+  ].join('\n');
+}
 
 function expandHome(value) {
   const text = String(value || '').trim();
@@ -356,6 +379,38 @@ function buildTestArgs(host, knownHostsPath) {
   ];
 }
 
+const MEMORY_SCRIPT = [
+  'echo DFD_MEMINFO',
+  'if command -v dmidecode >/dev/null 2>&1; then',
+  "  dmidecode -t 17 2>/dev/null | sed 's/^/DFD_DMI /'",
+  'fi',
+  'echo DFD_DMIEND',
+  'for mc in /sys/devices/system/edac/mc/mc*; do',
+  '  [ -d "$mc" ] || continue',
+  '  name=$(basename "$mc")',
+  '  ce=$(cat "$mc/ce_count" 2>/dev/null)',
+  '  ue=$(cat "$mc/ue_count" 2>/dev/null)',
+  "  printf 'DFD_EDACMC %s\\t%s\\t%s\\n' \"$name\" \"$ce\" \"$ue\"",
+  '  for dimm in "$mc"/dimm*; do',
+  '    [ -d "$dimm" ] || continue',
+  '    label=$(cat "$dimm/dimm_label" 2>/dev/null)',
+  '    size=$(cat "$dimm/size" 2>/dev/null)',
+  '    ce=$(cat "$dimm/ce_count" 2>/dev/null)',
+  '    ue=$(cat "$dimm/ue_count" 2>/dev/null)',
+  "    printf 'DFD_EDAC %s\\t%s\\t%s\\t%s\\t%s\\n' \"$name\" \"$label\" \"$size\" \"$ce\" \"$ue\"",
+  '  done',
+  'done',
+  'echo DFD_MEMEND'
+].join('\n');
+
+function buildMemoryArgs(host, knownHostsPath) {
+  return [...buildBaseSshArgs(host, knownHostsPath), sshDestination(host), MEMORY_SCRIPT];
+}
+
+function buildDetailMonitorArgs(host, knownHostsPath, intervalSeconds = DEFAULT_REFRESH_SECONDS) {
+  return [...buildBaseSshArgs(host, knownHostsPath), sshDestination(host), buildDetailMonitorScript(intervalSeconds)];
+}
+
 function formatForwardHost(host) {
   const value = String(host || '').trim();
   return value.includes(':') && !value.startsWith('[') ? `[${value}]` : value;
@@ -427,6 +482,110 @@ function parseGpu(line) {
 function normalizeSensorTemp(raw) {
   const value = Math.abs(raw) >= 1000 ? raw / 1000 : raw;
   return Number.isFinite(value) && value > -20 && value < 150 ? value : null;
+}
+
+function parseMemorySize(text) {
+  const match = String(text || '').trim().match(/^(\d+(?:\.\d+)?)\s*(kB|KB|MB|GB|TB)$/i);
+  if (!match) return null;
+  const unit = match[2].toUpperCase();
+  const factor = unit === 'KB' ? 1024 : unit === 'MB' ? 1024 ** 2 : unit === 'GB' ? 1024 ** 3 : 1024 ** 4;
+  const bytes = Math.round(Number(match[1]) * factor);
+  return Number.isFinite(bytes) && bytes > 0 ? bytes : null;
+}
+
+function parseDmiDimms(lines) {
+  const dimms = [];
+  let block = [];
+  const clean = (value) => (!value || /^(unknown|not specified|none)$/i.test(value) ? '' : value);
+  const flush = () => {
+    if (block.length) {
+      const fields = {};
+      for (const line of block) {
+        const match = line.match(/^\s*([^:]+):\s*(.*)$/);
+        if (match) fields[match[1].trim()] = match[2].trim();
+      }
+      const sizeText = fields.Size || '';
+      const installed = sizeText
+        && !/No Module|Not Installed|Disabled|Unknown|Not Specified/i.test(sizeText);
+      const sizeBytes = installed ? parseMemorySize(sizeText) : null;
+      if (sizeBytes) {
+        const totalWidth = Number.parseInt(fields['Total Width'], 10);
+        const dataWidth = Number.parseInt(fields['Data Width'], 10);
+        dimms.push({
+          locator: fields.Locator || fields['Bank Locator'] || '—',
+          bank: clean(fields['Bank Locator']),
+          sizeBytes,
+          type: clean(fields.Type),
+          speed: clean(fields['Configured Memory Speed']) || clean(fields.Speed),
+          manufacturer: clean(fields.Manufacturer),
+          partNumber: clean(fields['Part Number']),
+          serialNumber: clean(fields['Serial Number']),
+          rank: clean(fields.Rank),
+          ecc: Number.isFinite(totalWidth) && Number.isFinite(dataWidth) ? totalWidth > dataWidth : null,
+          correctable: null,
+          uncorrectable: null
+        });
+      }
+    }
+    block = [];
+  };
+  for (const line of lines) {
+    if (!line.trim()) flush();
+    else block.push(line);
+  }
+  flush();
+  return dimms;
+}
+
+function parseMemoryDetails(lines) {
+  const dmiLines = [];
+  const edacDimms = [];
+  const controllers = [];
+  const optionalCount = (text) => {
+    if (text === undefined || String(text).trim() === '') return null;
+    const value = Number(text);
+    return Number.isFinite(value) ? value : null;
+  };
+  for (const raw of lines || []) {
+    const line = String(raw || '').replace(/\r$/, '');
+    if (line.startsWith('DFD_DMI ')) {
+      dmiLines.push(line.slice(8));
+    } else if (line.startsWith('DFD_EDACMC ')) {
+      const [controller = '', ce, ue] = line.slice(11).split('\t');
+      if (controller) {
+        controllers.push({
+          controller,
+          correctable: optionalCount(ce),
+          uncorrectable: optionalCount(ue)
+        });
+      }
+    } else if (line.startsWith('DFD_EDAC ')) {
+      const [controller = '', label = '', size = '', ce, ue] = line.slice(9).split('\t');
+      const sizeMb = Number(size);
+      if (Number.isFinite(sizeMb) && sizeMb > 0) {
+        edacDimms.push({
+          locator: label || controller || '—',
+          bank: controller,
+          sizeBytes: Math.round(sizeMb * 1024 ** 2),
+          type: '',
+          speed: '',
+          manufacturer: '',
+          partNumber: '',
+          serialNumber: '',
+          rank: '',
+          ecc: null,
+          correctable: optionalCount(ce),
+          uncorrectable: optionalCount(ue)
+        });
+      }
+    }
+  }
+  const dimms = parseDmiDimms(dmiLines);
+  return {
+    source: dimms.length ? 'dmi' : (edacDimms.length ? 'edac' : 'none'),
+    dimms: dimms.length ? dimms : edacDimms,
+    controllers
+  };
 }
 
 function parseMetricsBlock(lines, previousCpu) {
@@ -643,6 +802,8 @@ module.exports = {
   DEFAULT_REFRESH_SECONDS,
   normalizeRefreshInterval,
   buildMonitorScript,
+  buildDetailMonitorScript,
+  buildDetailMonitorArgs,
   DEFAULT_TEMP_THEME,
   normalizeTempTheme,
   sanitizeHostRecord,
@@ -657,9 +818,11 @@ module.exports = {
   buildProxyCommand,
   buildMonitorArgs,
   buildTestArgs,
+  buildMemoryArgs,
   buildForwardArgs,
   parseStat,
   parseMeminfo,
   parseGpu,
+  parseMemoryDetails,
   parseMetricsBlock
 };

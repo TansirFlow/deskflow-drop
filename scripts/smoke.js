@@ -38,7 +38,39 @@ const artifacts = path.join(root, '.artifacts');
     '    exit 255 ;;',
     '  *"-N "*) sleep 600; exit 0 ;;',
     '  *DFD_OK*) echo "DFD_OK Linux"; exit 0 ;;',
-    '  *DFD_BEGIN*)',
+    '  *DFD_MEMINFO*)',
+    '    echo "DFD_MEMINFO"',
+    '    echo "DFD_DMI # dmidecode 3.5"',
+    '    echo "DFD_DMI "',
+    '    echo "DFD_DMI Handle 0x000A, DMI type 17, 92 bytes"',
+    '    echo "DFD_DMI Memory Device"',
+    '    echo "DFD_DMI Total Width: 72 bits"',
+    '    echo "DFD_DMI Data Width: 64 bits"',
+    '    echo "DFD_DMI Size: 32 GB"',
+    '    echo "DFD_DMI Locator: DIMM_A1"',
+    '    echo "DFD_DMI Bank Locator: NODE 0"',
+    '    echo "DFD_DMI Type: DDR4"',
+    '    echo "DFD_DMI Speed: 3200 MT/s"',
+    '    echo "DFD_DMI Manufacturer: Samsung"',
+    '    echo "DFD_DMI Part Number: M393A4K40DB3-CWE"',
+    '    echo "DFD_DMI Rank: 2"',
+    '    echo "DFD_DMI "',
+    '    echo "DFD_DMI Memory Device"',
+    '    echo "DFD_DMI Total Width: 72 bits"',
+    '    echo "DFD_DMI Data Width: 64 bits"',
+    '    echo "DFD_DMI Size: 16 GB"',
+    '    echo "DFD_DMI Locator: DIMM_A2"',
+    '    echo "DFD_DMI Type: DDR4"',
+    '    echo "DFD_DMI Speed: 3200 MT/s"',
+    '    echo "DFD_DMI Manufacturer: SK hynix"',
+    '    echo "DFD_DMI Part Number: HMA82GR7CJR8N-XN"',
+    '    echo "DFD_DMI "',
+    '    echo "DFD_DMIEND"',
+    "    printf 'DFD_EDACMC mc0\\t0\\t0\\n'",
+    "    printf 'DFD_EDAC mc0\\tCPU_SrcID#0_MC#0_Chan#0_DIMM#0\\t32768\\t0\\t0\\n'",
+    '    echo "DFD_MEMEND"',
+    '    exit 0 ;;',
+    '  *DFD_CPUDETAIL*)',
     '    n=0',
     '    while :; do',
     '      n=$((n+1))',
@@ -49,6 +81,20 @@ const artifacts = path.join(root, '.artifacts');
     '      echo "DFD_CPUS cpu1 $((n*10)) 0 0 $((n*90)) 0 0 0 0"',
     '      echo "DFD_CPUTOP 0|0|0"',
     '      echo "DFD_CPUTOP 1|0|1"',
+    '      echo "DFD_LOAD 1.00 0.50 0.25 1/100 1"',
+    '      echo "DFD_TEMP x86_pkg_temp|61000"',
+    '      echo "DFD_PS 6002 alice 12.3 1.2 /usr/bin/code --new-window"',
+    '      echo "DFD_PS 6001 root 85.5 12.5 python train.py --gpu 0"',
+    '      echo "DFD_END"',
+    '      sleep 0.5',
+    '    done ;;',
+    '  *DFD_BEGIN*)',
+    '    n=0',
+    '    while :; do',
+    '      n=$((n+1))',
+    '      printf "DFD_BEGIN %s\\n" "$(date +%s)"',
+    '      echo "DFD_SYS Linux|fake-host|8"',
+    '      echo "DFD_CPU cpu $((n*100)) 0 $((n*100)) $((n*800)) 0 0 0 0"',
     '      echo "DFD_MEM MemTotal: 1000 kB"',
     '      echo "DFD_MEM MemAvailable: 250 kB"',
     '      echo "DFD_LOAD 1.00 0.50 0.25 1/100 1"',
@@ -59,8 +105,6 @@ const artifacts = path.join(root, '.artifacts');
     "      printf 'DFD_DISK /dev/sdb1\\txfs\\t2000000\\t1600000\\t400000\\t80%%\\t/data\\n'",
     '      echo "DFD_GPU 0, GPU-fake-0001, 42, 1024, 8192, 50, Fake GPU"',
     "      printf 'DFD_PROC 4242\\tGPU-fake-0001\\t1024\\tpython train.py\\troot\\t/home/alice/robot\\tpython train.py --gpu 0\\n'",
-    '      echo "DFD_PS 6002 alice 12.3 1.2 /usr/bin/code --new-window"',
-    '      echo "DFD_PS 6001 root 85.5 12.5 python train.py --gpu 0"',
     '      echo "DFD_END"',
     '      sleep 0.5',
     '    done ;;',
@@ -345,6 +389,29 @@ const artifacts = path.join(root, '.artifacts');
     await page.evaluate(() => document.querySelector('[data-close="cpuDialog"]').click());
     await page.waitForFunction(() => !document.querySelector('#cpuDialog').open);
     console.log('STEP cpu details');
+
+    await page.click('#sshMemoryCard');
+    await page.waitForSelector('#memoryDialog[open]');
+    await page.waitForFunction(() => document.querySelectorAll('.memory-row:not(.memory-head)').length >= 2);
+    const memoryDialog = await page.evaluate(() => ({
+      meta: document.querySelector('#memoryDialogMeta').textContent,
+      rows: [...document.querySelectorAll('.memory-row:not(.memory-head)')].map((node) => node.textContent),
+      controllers: [...document.querySelectorAll('.memory-controller')].map((node) => node.textContent)
+    }));
+    if (!memoryDialog.meta.includes('2 条') || !memoryDialog.meta.includes('48 GB') || !memoryDialog.meta.includes('SMBIOS')) {
+      throw new Error(`内存条汇总不正确：${JSON.stringify(memoryDialog.meta)}`);
+    }
+    if (!memoryDialog.rows.some((text) => text.includes('DIMM_A1') && text.includes('32 GB') && text.includes('Samsung') && text.includes('ECC'))
+      || !memoryDialog.rows.some((text) => text.includes('DIMM_A2') && text.includes('16 GB') && text.includes('SK hynix'))) {
+      throw new Error(`内存条列表不正确：${JSON.stringify(memoryDialog.rows)}`);
+    }
+    if (!memoryDialog.controllers.some((text) => text.includes('mc0') && text.includes('CE 0') && text.includes('UE 0'))) {
+      throw new Error(`ECC 控制器信息不正确：${JSON.stringify(memoryDialog.controllers)}`);
+    }
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-memory-details.png') });
+    await page.evaluate(() => document.querySelector('[data-close="memoryDialog"]').click());
+    await page.waitForFunction(() => !document.querySelector('#memoryDialog').open);
+    console.log('STEP memory details');
 
     await page.click('#sshDiskCard');
     await page.waitForSelector('#diskDialog[open]');

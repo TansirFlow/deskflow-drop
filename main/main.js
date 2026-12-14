@@ -449,6 +449,9 @@ function registerIpc() {
   ipcMain.handle('ssh:connect', (_event, hostId) => ssh.connect(hostId));
   ipcMain.handle('ssh:disconnect', (_event, hostId) => ssh.disconnect(hostId));
   ipcMain.handle('ssh:test', (_event, payload) => ssh.testHost(payload));
+  ipcMain.handle('ssh:memory:details', (_event, hostId) => ssh.memoryDetails(hostId));
+  ipcMain.handle('ssh:cpu-detail:start', (_event, hostId) => ssh.startCpuDetails(hostId));
+  ipcMain.handle('ssh:cpu-detail:stop', (_event, hostId) => ssh.stopCpuDetails(hostId));
   ipcMain.handle('ssh:key:choose', async () => {
     const result = await dialog.showOpenDialog(window, {
       title: '选择 SSH 私钥',
@@ -578,6 +581,9 @@ app.on('ready', async () => {
   ssh = new SshManager(store);
   ssh.on('update', (payload) => {
     if (window && !window.isDestroyed()) window.webContents.send('ssh:update', payload);
+  });
+  ssh.on('cpu-detail', (payload) => {
+    if (window && !window.isDestroyed()) window.webContents.send('ssh:cpu-detail', payload);
   });
   await ssh.start();
   network = new NetworkService(store);

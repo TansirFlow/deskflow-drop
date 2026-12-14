@@ -21,6 +21,9 @@ contextBridge.exposeInMainWorld('deskflow', {
   connectSsh: (hostId) => ipcRenderer.invoke('ssh:connect', hostId),
   disconnectSsh: (hostId) => ipcRenderer.invoke('ssh:disconnect', hostId),
   testSshHost: (payload) => ipcRenderer.invoke('ssh:test', payload),
+  sshMemoryDetails: (hostId) => ipcRenderer.invoke('ssh:memory:details', hostId),
+  startSshCpuDetails: (hostId) => ipcRenderer.invoke('ssh:cpu-detail:start', hostId),
+  stopSshCpuDetails: (hostId) => ipcRenderer.invoke('ssh:cpu-detail:stop', hostId),
   chooseSshKey: () => ipcRenderer.invoke('ssh:key:choose'),
   saveSshForward: (payload) => ipcRenderer.invoke('ssh:forward:save', payload),
   deleteSshForward: (ruleId) => ipcRenderer.invoke('ssh:forward:delete', ruleId),
@@ -52,6 +55,11 @@ contextBridge.exposeInMainWorld('deskflow', {
     const listener = (_event, payload) => callback(payload);
     ipcRenderer.on('ssh:update', listener);
     return () => ipcRenderer.removeListener('ssh:update', listener);
+  },
+  onSshCpuDetail: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on('ssh:cpu-detail', listener);
+    return () => ipcRenderer.removeListener('ssh:cpu-detail', listener);
   },
   onUpdate: (callback) => {
     const listener = (_event, payload) => callback(payload);

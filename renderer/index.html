@@ -192,7 +192,7 @@
                     <div class="ring-body" id="sshCpuRing"><span class="metric-temp" id="sshCpuTemp" hidden></span></div>
                     <small id="sshCpuDetail">连接后显示实时指标</small>
                   </div>
-                  <div class="status-ring">
+                  <div class="status-ring memory-card" id="sshMemoryCard" role="button" tabindex="0" title="点击查看内存条详情">
                     <div class="ring-body" id="sshMemoryRing"></div>
                     <small id="sshMemoryDetail">连接后显示实时指标</small>
                   </div>
@@ -574,6 +574,22 @@
     <div class="cpu-proc-list" id="cpuProcList"></div>
     <div class="modal-actions">
       <button class="primary-button" type="button" data-close="cpuDialog">关闭</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal memory-modal" id="memoryDialog" aria-labelledby="memoryDialogTitle">
+    <div class="modal-header">
+      <div>
+        <p class="modal-kicker">内存</p>
+        <h2 id="memoryDialogTitle">内存条详情</h2>
+      </div>
+      <button class="modal-close" type="button" data-close="memoryDialog" aria-label="关闭">×</button>
+    </div>
+    <p class="gpu-process-meta" id="memoryDialogMeta"></p>
+    <div class="memory-list" id="memoryDimmList"></div>
+    <div class="memory-controllers" id="memoryControllerList"></div>
+    <div class="modal-actions">
+      <button class="primary-button" type="button" data-close="memoryDialog">关闭</button>
     </div>
   </dialog>
 

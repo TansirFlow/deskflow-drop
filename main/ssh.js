@@ -12,8 +12,11 @@ const {
   validateForwardInput,
   buildMonitorArgs,
   buildTestArgs,
+  buildMemoryArgs,
+  buildDetailMonitorArgs,
   buildForwardArgs,
   parseMetricsBlock,
+  parseMemoryDetails,
   parseJumpSpec,
   normalizeKnownHostKey,
   normalizeRefreshInterval,
@@ -24,6 +27,7 @@ const {
 const RETRY_DELAYS = [2000, 4000, 8000, 16000, 30000];
 const LOG_LIMIT = 2000;
 const FIRST_FRAME_TIMEOUT = 15000;
+const MAX_FRAME_LINES = 4096;
 
 class SshManager extends EventEmitter {
   constructor(store, options = {}) {
@@ -35,6 +39,7 @@ class SshManager extends EventEmitter {
     this.stopped = false;
     this.connections = new Map();
     this.forwards = new Map();
+    this.detailConnections = new Map();
   }
 
   // ConfigStore.update() replaces its config object, so always read it through the store.
@@ -438,9 +443,15 @@ class SshManager extends EventEmitter {
       let line = conn.buffer.slice(0, index);
       conn.buffer = conn.buffer.slice(index + 1);
       if (line.endsWith('\r')) line = line.slice(0, -1);
-      if (line === 'DFD_END') {
+      if (line === 'DFD_BEGIN') {
+        conn.block = [line];
+        conn.blockOverflow = false;
+      } else if (line === 'DFD_END') {
         const block = conn.block;
+        const overflow = conn.blockOverflow;
         conn.block = [];
+        conn.blockOverflow = false;
+        if (overflow) continue;
         const parsed = parseMetricsBlock(block, conn.lastCpu);
         if (!parsed) continue;
         conn.lastCpu = parsed.cpu || conn.lastCpu;
@@ -458,8 +469,8 @@ class SshManager extends EventEmitter {
         }
         this.emitUpdate('metrics', conn.hostId);
       } else if (line.startsWith('DFD_')) {
-        conn.block.push(line);
-        if (conn.block.length > 200) conn.block.shift();
+        if (conn.block.length >= MAX_FRAME_LINES) conn.blockOverflow = true;
+        else conn.block.push(line);
       }
     }
   }
@@ -539,6 +550,11 @@ class SshManager extends EventEmitter {
 
   stopAll() {
     this.stopped = true;
+    for (const conn of this.detailConnections.values()) {
+      clearTimeout(conn.timer);
+      this.killChild(conn.child);
+    }
+    this.detailConnections.clear();
     for (const conn of this.connections.values()) {
       conn.intentional = true;
       clearTimeout(conn.retryTimer);
@@ -608,6 +624,141 @@ class SshManager extends EventEmitter {
         }
       });
     });
+  }
+
+  memoryDetails(hostId) {
+    if (!this.available) throw new Error('未找到 ssh 命令，请先安装 OpenSSH 客户端');
+    const host = this.hosts.find((item) => item.id === hostId);
+    if (!host) throw new Error('主机不存在');
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = null;
+      const done = (error, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve(value);
+      };
+      let child;
+      try {
+        child = spawn(this.sshBinary, buildMemoryArgs(host, this.knownHostsPath), {
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe']
+        });
+      } catch (error) {
+        done(new Error(error.code === 'ENOENT' ? '未找到 ssh 命令' : error.message));
+        return;
+      }
+      let stdout = '';
+      let stderr = '';
+      timer = setTimeout(() => {
+        this.killChild(child);
+        done(new Error('读取内存条信息超时'));
+      }, 15000);
+      timer.unref?.();
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => { stdout += chunk; });
+      child.stderr.on('data', (chunk) => { stderr += chunk; });
+      child.once('error', (error) => {
+        done(new Error(error.code === 'ENOENT' ? '未找到 ssh 命令' : error.message));
+      });
+      child.once('close', (code) => {
+        if (stdout.includes('DFD_MEMEND')) {
+          done(null, parseMemoryDetails(stdout.split(/\r?\n/)));
+        } else {
+          done(new Error(this.describeError(stderr || stdout) || `SSH 退出码 ${code}`));
+        }
+      });
+    });
+  }
+
+  startCpuDetails(hostId) {
+    if (!this.available) throw new Error('未找到 ssh 命令，请先安装 OpenSSH 客户端');
+    const host = this.hosts.find((item) => item.id === hostId);
+    if (!host) throw new Error('主机不存在');
+    if (this.detailConnections.has(hostId)) return true;
+    const conn = {
+      hostId,
+      buffer: '',
+      block: [],
+      blockOverflow: false,
+      lastCpu: null,
+      child: null,
+      timer: null
+    };
+    let child;
+    try {
+      child = spawn(this.sshBinary, buildDetailMonitorArgs(host, this.knownHostsPath, this.refreshSeconds), {
+        windowsHide: true,
+        stdio: ['ignore', 'pipe', 'pipe']
+      });
+    } catch (error) {
+      throw new Error(error.code === 'ENOENT' ? '未找到 ssh 命令' : error.message);
+    }
+    conn.child = child;
+    this.detailConnections.set(hostId, conn);
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    let stderr = '';
+    conn.timer = setTimeout(() => {
+      this.stopCpuDetails(hostId);
+      this.emit('cpu-detail', { hostId, error: 'CPU 详情采样超时' });
+    }, 15000);
+    conn.timer.unref?.();
+    child.stdout.on('data', (chunk) => this.consumeCpuDetailOutput(conn, chunk));
+    child.stderr.on('data', (chunk) => { stderr = `${stderr}${chunk}`.slice(-LOG_LIMIT); });
+    child.once('error', (error) => {
+      if (this.detailConnections.get(hostId) !== conn) return;
+      this.stopCpuDetails(hostId);
+      this.emit('cpu-detail', { hostId, error: error.code === 'ENOENT' ? '未找到 ssh 命令' : error.message });
+    });
+    child.once('close', (code) => {
+      if (this.detailConnections.get(hostId) !== conn) return;
+      this.stopCpuDetails(hostId);
+      this.emit('cpu-detail', { hostId, error: this.describeError(stderr) || `SSH 退出码 ${code}` });
+    });
+    return true;
+  }
+
+  stopCpuDetails(hostId) {
+    const conn = this.detailConnections.get(hostId);
+    if (!conn) return false;
+    this.detailConnections.delete(hostId);
+    clearTimeout(conn.timer);
+    this.killChild(conn.child);
+    return true;
+  }
+
+  consumeCpuDetailOutput(conn, chunk) {
+    conn.buffer += chunk;
+    if (conn.buffer.length > 256 * 1024) conn.buffer = conn.buffer.slice(-64 * 1024);
+    let index;
+    while ((index = conn.buffer.indexOf('\n')) >= 0) {
+      let line = conn.buffer.slice(0, index);
+      conn.buffer = conn.buffer.slice(index + 1);
+      if (line.endsWith('\r')) line = line.slice(0, -1);
+      if (line === 'DFD_END') {
+        const block = conn.block;
+        const overflow = conn.blockOverflow;
+        conn.block = [];
+        conn.blockOverflow = false;
+        if (overflow) continue;
+        const parsed = parseMetricsBlock(block, conn.lastCpu);
+        if (!parsed) continue;
+        conn.lastCpu = parsed.cpu || conn.lastCpu;
+        clearTimeout(conn.timer);
+        conn.timer = null;
+        this.emit('cpu-detail', { hostId: conn.hostId, metrics: parsed.metrics });
+      } else if (line === 'DFD_BEGIN') {
+        conn.block = [line];
+        conn.blockOverflow = false;
+      } else if (line.startsWith('DFD_')) {
+        if (conn.block.length >= MAX_FRAME_LINES) conn.blockOverflow = true;
+        else conn.block.push(line);
+      }
+    }
   }
 
   saveForward(input) {

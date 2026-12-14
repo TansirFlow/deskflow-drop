@@ -430,7 +430,7 @@ body[data-page="notes"] .notes-page { display: grid; }
 .ring > .metric-temp { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); padding: 1px 6px; font-size: 8.5px; z-index: 1; }
 .ring-small .ring-text { font-size: 7.5px; font-weight: 750; letter-spacing: 0; }
 .disk-card, .cpu-card { cursor: pointer; transition: background .15s ease, box-shadow .15s ease; }
-.disk-card:hover, .disk-card:focus-visible, .cpu-card:hover, .cpu-card:focus-visible { background: #f5f8ff; box-shadow: inset 0 0 0 1px var(--cobalt); }
+.disk-card:hover, .disk-card:focus-visible, .cpu-card:hover, .cpu-card:focus-visible, .memory-card:hover, .memory-card:focus-visible { background: #f5f8ff; box-shadow: inset 0 0 0 1px var(--cobalt); }
 .gpu-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 10px; margin-top: 8px; }
 .gpu-label { color: var(--muted); font-size: 9px; font-weight: 650; white-space: nowrap; }
 .gpu-row .metric-track { margin: 0; height: 6px; }
@@ -485,6 +485,21 @@ body[data-page="notes"] .notes-page { display: grid; }
 .cpu-proc-user { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cpu-proc-mem { color: var(--muted); font-variant-numeric: tabular-nums; }
 .cpu-proc-cmd { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-family: "SF Mono", "Cascadia Mono", "Consolas", monospace; font-size: 9.5px; }
+.memory-modal { padding: 26px; width: min(780px, calc(100vw - 40px)); }
+.memory-list { display: flex; flex-direction: column; max-height: 50vh; overflow-y: auto; border: 1px solid var(--line); border-radius: 9px; background: #f8fafb; }
+.memory-row { display: grid; grid-template-columns: minmax(108px, 1.1fr) 72px 58px 92px minmax(0, 1.5fr) 52px; gap: 10px; align-items: center; padding: 8px 10px; border-top: 1px solid var(--line); font-size: 10px; }
+.memory-row:first-child { border-top: 0; }
+.memory-row:not(.memory-head):hover { background: rgba(46, 124, 246, .06); }
+.memory-head { position: sticky; top: 0; z-index: 1; padding-block: 6px; color: var(--muted); background: #eef6f9; font-size: 8.5px; font-weight: 700; letter-spacing: .05em; }
+.memory-slot { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); font-family: "SF Mono", "Cascadia Mono", "Consolas", monospace; font-size: 9.5px; }
+.memory-size { font-weight: 750; font-variant-numeric: tabular-nums; }
+.memory-type, .memory-speed { color: var(--muted); }
+.memory-vendor { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.memory-ecc { color: var(--green); font-weight: 700; text-align: right; }
+.memory-ecc.off { color: var(--muted); font-weight: 500; }
+.memory-controllers { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
+.memory-controller { padding: 4px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); background: #f8fafb; font-size: 9px; font-variant-numeric: tabular-nums; }
+.memory-controller.has-errors { border-color: #f3d3cf; color: #8a3a34; background: #fef6f5; }
 .metric-note { grid-column: 1 / -1; padding: 10px; border-left: 3px solid var(--orange); border-radius: 0 6px 6px 0; background: var(--orange-soft); color: #805844; font-size: 10px; }
 .metric-note[hidden] { display: none; }
 
