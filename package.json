@@ -11,12 +11,12 @@
     "test": "node --test test/*.test.js",
     "smoke": "node scripts/smoke.js",
     "icon": "electron scripts/generate-icon.js",
-    "dist:mac": "electron-builder --mac",
+    "dist:mac": "electron-builder --mac --publish never",
     "dist:mac:manual": "node scripts/package-mac.js",
-    "dist:win": "electron-builder --win",
-    "dist:win:x64": "electron-builder --win --config scripts/electron-builder-x64.cjs",
-    "dist:win:arm64": "electron-builder --win --config scripts/electron-builder-arm64.cjs",
-    "dist:linux": "electron-builder --linux"
+    "dist:win": "electron-builder --win --publish never",
+    "dist:win:x64": "electron-builder --win --config scripts/electron-builder-x64.cjs --publish never",
+    "dist:win:arm64": "electron-builder --win --config scripts/electron-builder-arm64.cjs --publish never",
+    "dist:linux": "electron-builder --linux --publish never"
   },
   "devDependencies": {
     "electron": "^39.0.0",
