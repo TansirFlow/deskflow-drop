@@ -262,11 +262,15 @@ const artifacts = path.join(root, '.artifacts');
       gpus: document.querySelectorAll('.gpu-item').length,
       gpuName: document.querySelector('.gpu-item strong')?.textContent,
       gpuRows: document.querySelectorAll('.gpu-row').length,
+      gpuLabels: [...document.querySelectorAll('.gpu-label')].map((item) => item.textContent),
       gpuValues: [...document.querySelectorAll('.gpu-value')].map((item) => item.textContent),
       status: document.querySelector('#sshStatusText').textContent
     }));
     if (metrics.gpuRows !== 2 || !metrics.gpuValues[0].endsWith('%') || !metrics.gpuValues[1].includes('/')) {
       throw new Error(`GPU 进度行未正确渲染：${JSON.stringify(metrics)}`);
+    }
+    if (metrics.gpuLabels[0] !== '核心' || metrics.gpuLabels[1] !== '显存') {
+      throw new Error(`GPU 标签不正确：${JSON.stringify(metrics.gpuLabels)}`);
     }
     await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-ssh-metrics.png') });
 

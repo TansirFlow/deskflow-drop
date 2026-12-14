@@ -649,7 +649,7 @@ function createGpuCard(gpu) {
   const temperature = document.createElement('span');
   temperature.className = 'gpu-temp';
   head.append(name, temperature);
-  const utilRow = gpuMetricRow('计算核心', 0, '—', 'gpu');
+  const utilRow = gpuMetricRow('核心', 0, '—', 'gpu');
   const memRow = gpuMetricRow('显存', 0, '—', 'memory');
   item.append(head, utilRow.row, memRow.row);
   item._refs = { name, temperature, utilFill: utilRow.fill, utilValue: utilRow.value, memFill: memRow.fill, memValue: memRow.value };
