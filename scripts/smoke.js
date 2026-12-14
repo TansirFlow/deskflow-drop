@@ -121,7 +121,7 @@ const artifacts = path.join(root, '.artifacts');
     '      echo "DFD_TEMP x86_pkg_temp|61000"',
     "      printf 'DFD_DISK /dev/sda1\\text4\\t1000000\\t450000\\t550000\\t45%%\\t/\\n'",
     "      printf 'DFD_DISK /dev/sdb1\\txfs\\t2000000\\t1600000\\t400000\\t80%%\\t/data\\n'",
-    '      echo "DFD_GPU 0, GPU-fake-0001, 42, 1024, 8192, 50, Fake GPU"',
+    '      echo "DFD_GPU 0, GPU-fake-0001, 42, 1024, 8192, 50, 150, 350, Fake GPU"',
     "      printf 'DFD_PROC 4242\\tGPU-fake-0001\\t1024\\tpython train.py\\troot\\t/home/alice/robot\\tpython train.py --gpu 0\\n'",
     '      echo "DFD_END"',
     '      sleep 0.5',
@@ -358,11 +358,14 @@ const artifacts = path.join(root, '.artifacts');
       cpuTempHidden: document.querySelector('#sshCpuTemp').hidden,
       status: document.querySelector('#sshStatusText').textContent
     }));
-    if (metrics.gpuRows !== 2 || !metrics.gpuValues[0].endsWith('%') || !metrics.gpuValues[1].includes('/')) {
+    if (metrics.gpuRows !== 3 || !metrics.gpuValues[0].endsWith('%') || !metrics.gpuValues[1].includes('/')) {
       throw new Error(`GPU 进度行未正确渲染：${JSON.stringify(metrics)}`);
     }
-    if (metrics.gpuLabels[0] !== '核心' || metrics.gpuLabels[1] !== '显存') {
+    if (metrics.gpuLabels[0] !== '核心' || metrics.gpuLabels[1] !== '显存' || metrics.gpuLabels[2] !== '功率') {
       throw new Error(`GPU 标签不正确：${JSON.stringify(metrics.gpuLabels)}`);
+    }
+    if (!metrics.gpuValues[2].includes('150W') || !metrics.gpuValues[2].includes('350W')) {
+      throw new Error(`GPU 功率显示不正确：${metrics.gpuValues[2]}`);
     }
     if (metrics.cpu !== '20%' || metrics.memory !== '75%' || metrics.disk !== '80%' || metrics.load !== '58%') {
       throw new Error(`指标圆环数值不正确：${JSON.stringify(metrics)}`);

@@ -302,7 +302,7 @@ function renderGpu(metrics) {
     if (Number.isFinite(gpu.temperature)) temp.style.color = tempColor(gpu.temperature);
     head.append(el('span', 'gpu-name', gpu.name || `GPU ${gpu.index}`), temp);
     card.append(head);
-    card.append(
+    const rows = [
       gpuRow('核心', Number.isFinite(gpu.utilization) ? gpu.utilization : null, Number.isFinite(gpu.utilization) ? `${gpu.utilization.toFixed(0)}%` : '—', 'var(--orange)'),
       gpuRow(
         '显存',
@@ -310,7 +310,18 @@ function renderGpu(metrics) {
         gpu.memoryTotalBytes > 0 ? `${formatBytes(gpu.memoryUsedBytes)} / ${formatBytes(gpu.memoryTotalBytes)}` : '—',
         'var(--green)'
       )
-    );
+    ];
+    if (Number.isFinite(gpu.powerDrawW) || Number.isFinite(gpu.powerLimitW)) {
+      const draw = Number.isFinite(gpu.powerDrawW) ? gpu.powerDrawW : null;
+      const limit = Number.isFinite(gpu.powerLimitW) ? gpu.powerLimitW : null;
+      rows.push(gpuRow(
+        '功率',
+        draw !== null && limit > 0 ? draw / limit * 100 : null,
+        `${draw === null ? '—' : `${draw.toFixed(0)}W`} / ${limit === null ? '—' : `${limit.toFixed(0)}W`}`,
+        'var(--cobalt)'
+      ));
+    }
+    card.append(...rows);
     card.addEventListener('click', () => openGpu(gpu));
     els.gpuGrid.append(card);
   }

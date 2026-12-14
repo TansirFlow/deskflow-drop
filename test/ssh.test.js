@@ -53,7 +53,7 @@ test('parseMetricsBlock computes CPU delta, memory usage and GPU details', () =>
     'DFD_DISK tmpfs\ttmpfs\t1000\t10\t990\t1%\t/run',
     'DFD_DISK /dev/sdb1\txfs\t2000000\t1600000\t400000\t80%\t/data',
     'DFD_DISK /dev/sdb1\txfs\t2000000\t1600000\t400000\t80%\t/data/very/long/bind/path',
-    'DFD_GPU 0, GPU-abc-123, 60, 1000, 24000, 55, NVIDIA GeForce RTX 3090',
+    'DFD_GPU 0, GPU-abc-123, 60, 1000, 24000, 55, 150.5, 350, NVIDIA GeForce RTX 3090',
     'DFD_PROC 4242\tGPU-abc-123\t1000\tpython train.py\troot\t/home/alice/robot\tpython train.py --gpu 0',
     'DFD_PS 4242 root 85.5 12.5 python train.py --gpu 0',
     'DFD_PS 1111 alice 12.3 1.2 /usr/bin/code --new-window',
@@ -73,6 +73,8 @@ test('parseMetricsBlock computes CPU delta, memory usage and GPU details', () =>
   assert.equal(first.metrics.gpus[0].name, 'NVIDIA GeForce RTX 3090');
   assert.equal(first.metrics.gpus[0].uuid, 'GPU-abc-123');
   assert.equal(first.metrics.gpus[0].memoryTotalBytes, 24000 * 1024 ** 2);
+  assert.equal(first.metrics.gpus[0].powerDrawW, 150.5);
+  assert.equal(first.metrics.gpus[0].powerLimitW, 350);
   assert.equal(first.metrics.processes[0].pid, 4242);
   assert.equal(first.metrics.processes[0].user, 'root');
   assert.equal(first.metrics.processes[0].cwd, '/home/alice/robot');
@@ -318,6 +320,17 @@ test('buildForwardArgs brackets IPv6 addresses and parseGpu handles N/A fields',
   assert.equal(gpu.name, 'NVIDIA A100-SXM4-80GB');
   assert.equal(gpu.memoryUsedBytes, 1024 * 1024 ** 2);
   assert.equal(gpu.memoryTotalBytes, 81920 * 1024 ** 2);
+  assert.equal(gpu.powerDrawW, null);
+  assert.equal(gpu.powerLimitW, null);
+
+  const powered = parseGpu('0, GPU-xyz, 60, 1024, 81920, 55, 150.5, 350, NVIDIA A100-SXM4-80GB');
+  assert.equal(powered.powerDrawW, 150.5);
+  assert.equal(powered.powerLimitW, 350);
+  assert.equal(powered.name, 'NVIDIA A100-SXM4-80GB');
+  const missingPower = parseGpu('0, GPU-xyz, 60, 1024, 81920, 55, [N/A], [N/A], NVIDIA A100-SXM4-80GB');
+  assert.equal(missingPower.powerDrawW, null);
+  assert.equal(missingPower.powerLimitW, null);
+  assert.equal(missingPower.name, 'NVIDIA A100-SXM4-80GB');
 });
 
 test('SshManager does not retry fatal errors and preserves shared jump host keys on delete', async (t) => {

@@ -41,9 +41,9 @@ function buildMonitorScript(intervalSeconds = DEFAULT_REFRESH_SECONDS) {
     '  done',
     '  if command -v nvidia-smi >/dev/null 2>&1; then',
     '    if command -v timeout >/dev/null 2>&1; then',
-    "      timeout 3 nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,name --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
+    "      timeout 3 nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,name --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
     '    else',
-    "      nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,name --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
+    "      nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,name --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
     '    fi',
     "    nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory,process_name --format=csv,noheader,nounits 2>/dev/null | while IFS=, read -r pid uuid mem name; do",
     "      pid=$(echo \"$pid\" | tr -d ' ')",
@@ -475,8 +475,10 @@ function parseGpu(line) {
   if (parts.length < 6) return null;
   const index = Number(parts[0]);
   if (!Number.isFinite(index)) return null;
-  // New format: index, uuid, utilization, memory.used, memory.total, temperature, name...
-  // Legacy format (without uuid) had only six fields, so name followed index.
+  // Current format: index, uuid, utilization, memory.used, memory.total, temperature,
+  // power.draw, power.limit, name...
+  // Legacy formats without power: index, uuid, utilization, memory.used, memory.total,
+  // temperature, name... and index, utilization, memory.used, memory.total, temperature, name.
   const withUuid = parts.length >= 7;
   const uuid = withUuid ? String(parts[1] || '') : '';
   const offset = withUuid ? 2 : 1;
@@ -484,15 +486,21 @@ function parseGpu(line) {
   const memoryUsed = parseOptionalNumber(parts[offset + 1]);
   const memoryTotal = parseOptionalNumber(parts[offset + 2]);
   const temperature = parseOptionalNumber(parts[offset + 3]);
+  const withPower = parts.length >= 9;
+  const powerDraw = withPower ? parseOptionalNumber(parts[offset + 4]) : null;
+  const powerLimit = withPower ? parseOptionalNumber(parts[offset + 5]) : null;
+  const nameStart = offset + (withPower ? 6 : 4);
   if (utilization === null && (memoryTotal === null || memoryUsed === null)) return null;
   return {
     index,
     uuid,
-    name: parts.slice(offset + 4).join(', ') || `GPU ${index}`,
+    name: parts.slice(nameStart).join(', ') || `GPU ${index}`,
     utilization: utilization === null ? null : Math.max(0, Math.min(100, utilization)),
     memoryUsedBytes: memoryUsed === null ? 0 : Math.max(0, memoryUsed) * 1024 ** 2,
     memoryTotalBytes: memoryTotal === null ? 0 : Math.max(0, memoryTotal) * 1024 ** 2,
-    temperature
+    temperature,
+    powerDrawW: powerDraw === null ? null : Math.max(0, powerDraw),
+    powerLimitW: powerLimit === null ? null : Math.max(0, powerLimit)
   };
 }
 

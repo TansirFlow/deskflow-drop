@@ -1550,8 +1550,19 @@ function createGpuCard(gpu) {
   head.append(name, temperature);
   const utilRow = gpuMetricRow('核心', 0, '—', 'gpu');
   const memRow = gpuMetricRow('显存', 0, '—', 'memory');
-  item.append(head, utilRow.row, memRow.row);
-  item._refs = { name, temperature, utilFill: utilRow.fill, utilValue: utilRow.value, memFill: memRow.fill, memValue: memRow.value };
+  const powerRow = gpuMetricRow('功率', 0, '—', 'power');
+  item.append(head, utilRow.row, memRow.row, powerRow.row);
+  item._refs = {
+    name,
+    temperature,
+    utilFill: utilRow.fill,
+    utilValue: utilRow.value,
+    memFill: memRow.fill,
+    memValue: memRow.value,
+    powerRow: powerRow.row,
+    powerFill: powerRow.fill,
+    powerValue: powerRow.value
+  };
   item.title = '点击查看该显卡的进程';
   item.addEventListener('click', () => openGpuProcessDialog(gpu.index));
   updateGpuCard(item, gpu);
@@ -1707,6 +1718,18 @@ function updateGpuCard(item, gpu) {
   const memText = hasMem ? `${formatBytes(gpu.memoryUsedBytes)} / ${formatBytes(gpu.memoryTotalBytes)}` : '—';
   refs.memValue.textContent = memText;
   refs.memValue.title = memText;
+
+  const hasPower = Number.isFinite(gpu.powerDrawW) || Number.isFinite(gpu.powerLimitW);
+  refs.powerRow.hidden = !hasPower;
+  if (hasPower) {
+    const draw = Number.isFinite(gpu.powerDrawW) ? gpu.powerDrawW : null;
+    const limit = Number.isFinite(gpu.powerLimitW) ? gpu.powerLimitW : null;
+    const powerPercent = draw !== null && limit > 0 ? Math.min(100, draw / limit * 100) : 0;
+    refs.powerFill.style.width = `${powerPercent}%`;
+    const powerText = `${draw === null ? '—' : `${draw.toFixed(0)}W`} / ${limit === null ? '—' : `${limit.toFixed(0)}W`}`;
+    refs.powerValue.textContent = powerText;
+    refs.powerValue.title = `实时功率 ${draw === null ? '—' : `${draw.toFixed(0)}W`} · 上限 ${limit === null ? '—' : `${limit.toFixed(0)}W`}`;
+  }
 }
 
 function renderGpuGrid(gpus) {
