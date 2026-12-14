@@ -301,3 +301,37 @@ test('SshManager does not retry fatal errors and preserves shared jump host keys
   assert.equal(remainingKnownHosts.includes('target-a.local'), false, 'deleted target host entry (comma-separated) should be removed');
   assert.equal(remainingKnownHosts.includes('[bastion.local]:2222'), true, 'shared jump host entry must be preserved');
 });
+
+test('validateHostInput carries autoConnect and flagged hosts connect on start', async (t) => {
+  const flagged = validateHostInput({ host: 'auto.local', authType: 'agent', autoConnect: true });
+  assert.equal(flagged.autoConnect, true);
+  assert.equal(validateHostInput({ host: 'plain.local', authType: 'agent' }).autoConnect, false);
+
+  const root = path.join(__dirname, '..', '.test-tmp', `ssh-auto-${process.pid}-${crypto.randomUUID()}`);
+  await fsp.mkdir(root, { recursive: true });
+  t.after(async () => { await fsp.rm(root, { recursive: true, force: true }); });
+
+  const fakeSsh = path.join(root, 'fake-ssh');
+  await fsp.writeFile(fakeSsh, [
+    '#!/bin/sh',
+    'case "$*" in',
+    '  *"-V"*) exit 0 ;;',
+    'esac',
+    'sleep 30'
+  ].join('\n'), { mode: 0o755 });
+
+  const now = Date.now();
+  const config = {
+    sshHosts: [
+      { id: 'auto', name: 'auto', host: 'auto.local', port: 22, username: '', jump: '', authType: 'agent', keyPath: '', autoConnect: true, createdAt: now },
+      { id: 'manual', name: 'manual', host: 'manual.local', port: 22, username: '', jump: '', authType: 'agent', keyPath: '', autoConnect: false, createdAt: now }
+    ],
+    sshForwards: []
+  };
+  const store = { dataDir: root, config, update(patch) { Object.assign(config, patch); return config; } };
+  const manager = new SshManager(store, { sshBinary: fakeSsh, knownHostsPath: path.join(root, 'ssh_known_hosts') });
+  t.after(() => manager.stopAll());
+  await manager.start();
+  assert.equal(manager.connections.has('auto'), true);
+  assert.equal(manager.connections.has('manual'), false);
+});

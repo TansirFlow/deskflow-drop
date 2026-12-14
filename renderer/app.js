@@ -68,6 +68,7 @@ const els = {
   sshHostPortInput: $('#sshHostPortInput'),
   sshHostUserInput: $('#sshHostUserInput'),
   sshHostJumpInput: $('#sshHostJumpInput'),
+  sshHostAutoConnect: $('#sshHostAutoConnect'),
   sshAuthType: $('#sshAuthType'),
   sshKeyField: $('#sshKeyField'),
   sshKeyPathInput: $('#sshKeyPathInput'),
@@ -604,7 +605,8 @@ function updateSshStatus(host) {
   els.sshStatusText.textContent = sshStatusLabel(host.status);
   const auth = host.authType === 'agent' ? 'ssh-agent' : '私钥认证';
   const via = host.jump ? ` · 跳板 ${host.jump}` : '';
-  els.sshHostMeta.textContent = `${host.status === 'online' ? `${auth} · 每 3 秒刷新` : auth}${via}`;
+  const auto = host.autoConnect ? ' · 启动自动连接' : '';
+  els.sshHostMeta.textContent = `${host.status === 'online' ? `${auth} · 每 3 秒刷新` : auth}${via}${auto}`;
   els.sshHostError.textContent = host.error || '';
   els.sshHostError.classList.toggle('is-visible', Boolean(host.error));
   const hostKeyError = host.errorInfo?.type === 'hostkey' || /(指纹|IDENTIFICATION|Host key)/i.test(host.error || '');
@@ -985,6 +987,7 @@ function openSshHostDialog(host = null) {
   els.sshHostPortInput.value = host?.port || 22;
   els.sshHostUserInput.value = host?.username || '';
   els.sshHostJumpInput.value = host?.jump || '';
+  els.sshHostAutoConnect.checked = Boolean(host?.autoConnect);
   els.sshAuthType.value = host?.authType || 'key';
   els.sshKeyPathInput.value = host?.keyPath || '~/.ssh/id_ed25519';
   els.sshHostSubmit.textContent = host ? '保存修改' : '保存主机';
@@ -1003,6 +1006,7 @@ function sshHostPayload() {
     port: Number(els.sshHostPortInput.value),
     username: els.sshHostUserInput.value.trim(),
     jump: els.sshHostJumpInput.value.trim(),
+    autoConnect: els.sshHostAutoConnect.checked,
     authType: els.sshAuthType.value,
     keyPath: els.sshKeyPathInput.value.trim()
   };

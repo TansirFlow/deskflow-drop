@@ -364,6 +364,10 @@
           <button class="secondary-button" id="chooseSshKeyButton" type="button">选择文件</button>
         </div>
         <p class="ssh-field-hint">加密私钥请先用 <code>ssh-add</code> 加载到 agent。本应用不保存密码或口令。</p>
+        <label class="ssh-checkbox">
+          <input id="sshHostAutoConnect" type="checkbox">
+          <span>应用启动时自动连接</span>
+        </label>
       </div>
 
       <p class="form-error" id="sshHostFormError" role="alert"></p>

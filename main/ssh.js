@@ -43,6 +43,14 @@ class SshManager extends EventEmitter {
   async start() {
     this.available = await this.checkAvailable();
     this.emitUpdate('config');
+    if (this.available) {
+      for (const host of this.hosts) {
+        if (!host.autoConnect) continue;
+        try {
+          this.connect(host.id);
+        } catch {}
+      }
+    }
     return this.available;
   }
 

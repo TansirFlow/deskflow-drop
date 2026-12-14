@@ -155,7 +155,8 @@ function validateHostInput(input) {
     username,
     jump,
     authType,
-    keyPath
+    keyPath,
+    autoConnect: Boolean(input.autoConnect)
   };
 }
 

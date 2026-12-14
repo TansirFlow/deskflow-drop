@@ -174,6 +174,7 @@ const artifacts = path.join(root, '.artifacts');
     await page.fill('#sshHostAddressInput', '127.0.0.1');
     await page.fill('#sshHostPortInput', '1');
     await page.fill('#sshHostJumpInput', 'bastion.local:2222');
+    await page.check('#sshHostAutoConnect');
     await page.fill('#sshKeyPathInput', path.join(os.homedir(), '.ssh', 'id_ed25519'));
     await page.evaluate(() => document.querySelector('#sshHostForm').requestSubmit());
     await page.waitForTimeout(700);
@@ -190,7 +191,9 @@ const artifacts = path.join(root, '.artifacts');
       detail: document.querySelector('#sshHostAddress').textContent,
       meta: document.querySelector('#sshHostMeta').textContent
     }));
-    if (!savedHost.meta.includes('bastion.local:2222')) throw new Error(`跳板机信息未显示：${savedHost.meta}`);
+    if (!savedHost.meta.includes('bastion.local:2222') || !savedHost.meta.includes('启动自动连接')) {
+      throw new Error(`跳板机/自动连接信息未显示：${savedHost.meta}`);
+    }
 
     await page.click('#addSshForwardButton');
     await page.waitForSelector('#sshForwardDialog[open]');
