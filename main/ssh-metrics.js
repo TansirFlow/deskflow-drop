@@ -16,12 +16,24 @@ const MONITOR_SCRIPT = [
   "  grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo 2>/dev/null | sed 's/^/DFD_MEM /'",
   "  printf 'DFD_LOAD %s\\n' \"$(cat /proc/loadavg 2>/dev/null)\"",
   "  printf 'DFD_UPTIME %s\\n' \"$(cut -d' ' -f1 /proc/uptime 2>/dev/null)\"",
+  '  for zone in /sys/class/thermal/thermal_zone*; do',
+  '    [ -r "$zone/temp" ] || continue',
+  "    printf 'DFD_TEMP %s|%s\\n' \"$(cat \"$zone/type\" 2>/dev/null)\" \"$(cat \"$zone/temp\" 2>/dev/null)\"",
+  '  done',
   '  if command -v nvidia-smi >/dev/null 2>&1; then',
   '    if command -v timeout >/dev/null 2>&1; then',
-  "      timeout 3 nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
+  "      timeout 3 nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,name --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
   '    else',
-  "      nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
+  "      nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,name --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
   '    fi',
+  "    nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory,process_name --format=csv,noheader,nounits 2>/dev/null | while IFS=, read -r pid uuid mem name; do",
+  "      pid=$(echo \"$pid\" | tr -d ' ')",
+  '      [ -n "$pid" ] || continue',
+  "      user=$(ps -o user= -p \"$pid\" 2>/dev/null)",
+  "      cwd=$(readlink \"/proc/$pid/cwd\" 2>/dev/null)",
+  "      cmd=$(tr '\\0' ' ' < \"/proc/$pid/cmdline\" 2>/dev/null | cut -c1-240)",
+  "      printf 'DFD_PROC %s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$pid\" \"$(echo \"$uuid\" | tr -d ' ')\" \"$(echo \"$mem\" | tr -d ' ')\" \"$(echo \"$name\" | tr '\\t' ' ')\" \"$(echo \"$user\" | tr '\\t' ' ')\" \"$(echo \"$cwd\" | tr '\\t' ' ')\" \"$(echo \"$cmd\" | tr '\\t' ' ')\"",
+  '    done',
   '  fi',
   '  echo DFD_END',
   '  sleep 3',
@@ -148,6 +160,15 @@ function validateHostInput(input) {
     if (!stats.isFile()) throw new Error(`私钥路径不是文件：${expanded}`);
     keyPath = String(input.keyPath || '').trim();
   }
+  let gpuUserPattern = String(input.gpuUserPattern || '').trim();
+  if (gpuUserPattern) {
+    if (gpuUserPattern.length > 200) throw new Error('用户名匹配正则过长');
+    try {
+      new RegExp(gpuUserPattern);
+    } catch {
+      throw new Error('用户名匹配正则无效');
+    }
+  }
   return {
     name: cleanName(input.name, `${username ? `${username}@` : ''}${host}`),
     host,
@@ -156,6 +177,7 @@ function validateHostInput(input) {
     jump,
     authType,
     keyPath,
+    gpuUserPattern,
     autoConnect: Boolean(input.autoConnect)
   };
 }
@@ -287,20 +309,31 @@ function parseGpu(line) {
   const parts = String(line || '').split(',').map((part) => part.trim());
   if (parts.length < 6) return null;
   const index = Number(parts[0]);
-  const temperature = parseOptionalNumber(parts[parts.length - 1]);
-  const memoryTotal = parseOptionalNumber(parts[parts.length - 2]);
-  const memoryUsed = parseOptionalNumber(parts[parts.length - 3]);
-  const utilization = parseOptionalNumber(parts[parts.length - 4]);
   if (!Number.isFinite(index)) return null;
+  // New format: index, uuid, utilization, memory.used, memory.total, temperature, name...
+  // Legacy format (without uuid) had only six fields, so name followed index.
+  const withUuid = parts.length >= 7;
+  const uuid = withUuid ? String(parts[1] || '') : '';
+  const offset = withUuid ? 2 : 1;
+  const utilization = parseOptionalNumber(parts[offset]);
+  const memoryUsed = parseOptionalNumber(parts[offset + 1]);
+  const memoryTotal = parseOptionalNumber(parts[offset + 2]);
+  const temperature = parseOptionalNumber(parts[offset + 3]);
   if (utilization === null && (memoryTotal === null || memoryUsed === null)) return null;
   return {
     index,
-    name: parts.slice(1, parts.length - 4).join(', ') || `GPU ${index}`,
+    uuid,
+    name: parts.slice(offset + 4).join(', ') || `GPU ${index}`,
     utilization: utilization === null ? null : Math.max(0, Math.min(100, utilization)),
     memoryUsedBytes: memoryUsed === null ? 0 : Math.max(0, memoryUsed) * 1024 ** 2,
     memoryTotalBytes: memoryTotal === null ? 0 : Math.max(0, memoryTotal) * 1024 ** 2,
     temperature
   };
+}
+
+function normalizeSensorTemp(raw) {
+  const value = Math.abs(raw) >= 1000 ? raw / 1000 : raw;
+  return Number.isFinite(value) && value > -20 && value < 150 ? value : null;
 }
 
 function parseMetricsBlock(lines, previousCpu) {
@@ -310,14 +343,17 @@ function parseMetricsBlock(lines, previousCpu) {
     hostname: null,
     cores: null,
     cpuPercent: null,
+    cpuTemperatureC: null,
     load: [],
     uptimeSeconds: null,
     memory: null,
     gpus: [],
+    processes: [],
     supported: true
   };
   let cpuSample = null;
   const memLines = [];
+  const temps = [];
 
   for (const line of lines) {
     if (line.startsWith('DFD_BEGIN ')) {
@@ -337,14 +373,52 @@ function parseMetricsBlock(lines, previousCpu) {
     } else if (line.startsWith('DFD_UPTIME ')) {
       const seconds = Number(line.slice(11).trim());
       if (Number.isFinite(seconds)) result.uptimeSeconds = seconds;
+    } else if (line.startsWith('DFD_TEMP ')) {
+      const payload = line.slice(9);
+      const sep = payload.indexOf('|');
+      if (sep > 0) {
+        const type = payload.slice(0, sep).trim().toLowerCase();
+        const celsius = normalizeSensorTemp(Number(payload.slice(sep + 1).trim()));
+        if (celsius !== null) temps.push({ type, celsius });
+      }
     } else if (line.startsWith('DFD_GPU ')) {
       const gpu = parseGpu(line.slice(8));
       if (gpu) result.gpus.push(gpu);
+    } else if (line.startsWith('DFD_PROC ')) {
+      const fields = line.slice(9).split('\t').map((part) => part.trim());
+      if (fields.length >= 6) {
+        const pid = Number(fields[0]);
+        const memoryMiB = Number(fields[2]);
+        if (Number.isFinite(pid)) {
+          result.processes.push({
+            pid,
+            uuid: fields[1] || '',
+            memoryBytes: Number.isFinite(memoryMiB) ? Math.max(0, memoryMiB) * 1024 ** 2 : 0,
+            name: fields[3] || '',
+            user: fields[4] || '',
+            cwd: fields[5] || '',
+            cmd: fields[6] || ''
+          });
+        }
+      }
+    }
+  }
+
+  if (result.processes.length) {
+    const indexByUuid = new Map(result.gpus.map((gpu) => [gpu.uuid, gpu.index]));
+    for (const item of result.processes) {
+      item.gpuIndex = indexByUuid.has(item.uuid) ? indexByUuid.get(item.uuid) : null;
     }
   }
 
   if (!result.uname && !cpuSample && !memLines.length) return null;
   if (result.uname && result.uname !== 'Linux') result.supported = false;
+
+  if (temps.length) {
+    const preferred = temps.filter((item) => /(x86_pkg_temp|coretemp|package|cpu|soc|k10temp|zenpower)/.test(item.type));
+    const pool = preferred.length ? preferred : temps;
+    result.cpuTemperatureC = Math.round(Math.max(...pool.map((item) => item.celsius)));
+  }
 
   if (cpuSample && previousCpu) {
     const totalDelta = cpuSample.total - previousCpu.total;

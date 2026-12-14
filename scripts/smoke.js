@@ -48,7 +48,10 @@ const artifacts = path.join(root, '.artifacts');
     '      echo "DFD_MEM MemAvailable: 250 kB"',
     '      echo "DFD_LOAD 1.00 0.50 0.25 1/100 1"',
     '      echo "DFD_UPTIME 100.0"',
-    '      echo "DFD_GPU 0, Fake GPU, 42, 1024, 8192, 50"',
+    '      echo "DFD_TEMP acpitz|42000"',
+    '      echo "DFD_TEMP x86_pkg_temp|61000"',
+    '      echo "DFD_GPU 0, GPU-fake-0001, 42, 1024, 8192, 50, Fake GPU"',
+    "      printf 'DFD_PROC 4242\\tGPU-fake-0001\\t1024\\tpython train.py\\troot\\t/home/alice/robot\\tpython train.py --gpu 0\\n'",
     '      echo "DFD_END"',
     '      sleep 0.5',
     '    done ;;',
@@ -248,6 +251,7 @@ const artifacts = path.join(root, '.artifacts');
     await page.fill('#sshHostAddressInput', 'fake.local');
     await page.fill('#sshHostPortInput', '22');
     await page.fill('#sshHostUserInput', 'demo');
+    await page.fill('#sshHostGpuUserInput', '^/home/([^/]+)/');
     await page.selectOption('#sshAuthType', 'agent');
     await page.evaluate(() => document.querySelector('#sshHostForm').requestSubmit());
     await page.waitForFunction(() => [...document.querySelectorAll('.ssh-host-item')].some((item) => item.textContent.includes('Fake Metrics')));
@@ -267,6 +271,8 @@ const artifacts = path.join(root, '.artifacts');
       gpuRows: document.querySelectorAll('.gpu-row').length,
       gpuLabels: [...document.querySelectorAll('.gpu-label')].map((item) => item.textContent),
       gpuValues: [...document.querySelectorAll('.gpu-value')].map((item) => item.textContent),
+      cpuTemp: document.querySelector('#sshCpuTemp').textContent,
+      cpuTempHidden: document.querySelector('#sshCpuTemp').hidden,
       status: document.querySelector('#sshStatusText').textContent
     }));
     if (metrics.gpuRows !== 2 || !metrics.gpuValues[0].endsWith('%') || !metrics.gpuValues[1].includes('/')) {
@@ -275,7 +281,45 @@ const artifacts = path.join(root, '.artifacts');
     if (metrics.gpuLabels[0] !== '核心' || metrics.gpuLabels[1] !== '显存') {
       throw new Error(`GPU 标签不正确：${JSON.stringify(metrics.gpuLabels)}`);
     }
+    if (metrics.cpuTempHidden || metrics.cpuTemp !== '61°C') {
+      throw new Error(`CPU 温度未正确显示：${JSON.stringify(metrics)}`);
+    }
     await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-ssh-metrics.png') });
+
+    await page.click('.gpu-item');
+    await page.waitForSelector('#gpuProcessDialog[open]');
+    const gpuProcess = await page.evaluate(() => ({
+      title: document.querySelector('#gpuProcessTitle').textContent,
+      meta: document.querySelector('#gpuProcessMeta').textContent,
+      rows: [...document.querySelectorAll('.gpu-process-row')].map((row) => row.textContent)
+    }));
+    if (!gpuProcess.rows.some((text) => text.includes('alice（root）') && text.includes('python train.py') && text.includes('/home/alice/robot'))) {
+      throw new Error(`GPU 进程弹窗内容不正确：${JSON.stringify(gpuProcess)}`);
+    }
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-gpu-processes.png') });
+    await page.evaluate(() => document.querySelector('[data-close="gpuProcessDialog"]').click());
+    await page.waitForFunction(() => !document.querySelector('#gpuProcessDialog').open);
+    console.log('STEP gpu processes');
+
+    await page.selectOption('#sshGpuColumnsSelect', '3');
+    await page.waitForFunction(async () => (await window.deskflow.getState()).gpuColumns === 3);
+    const gpuColumnCount = await page.evaluate(() => getComputedStyle(document.querySelector('#sshGpuGrid')).gridTemplateColumns.split(' ').length);
+    if (gpuColumnCount !== 3) throw new Error(`GPU 每行数量未生效：${gpuColumnCount}`);
+    await page.selectOption('#sshGpuColumnsSelect', '0');
+    await page.waitForFunction(async () => ((await window.deskflow.getState()).gpuColumns || 0) === 0);
+    console.log('STEP gpu columns');
+
+    const hostIds = await page.evaluate(async () => (await window.deskflow.getState()).sshHosts.map((host) => host.id));
+    const reversed = [...hostIds].reverse();
+    await page.evaluate((order) => window.deskflow.reorderSshHosts(order), reversed);
+    await page.waitForFunction((firstId) => document.querySelector('.ssh-host-item')?.dataset.id === firstId, reversed[0]);
+    const orderNow = await page.evaluate(() => [...document.querySelectorAll('.ssh-host-item')].map((node) => node.dataset.id));
+    if (JSON.stringify(orderNow) !== JSON.stringify(reversed)) {
+      throw new Error(`主机排序未生效：${JSON.stringify(orderNow)}`);
+    }
+    await page.evaluate((order) => window.deskflow.reorderSshHosts(order), hostIds);
+    await page.waitForFunction((firstId) => document.querySelector('.ssh-host-item')?.dataset.id === firstId, hostIds[0]);
+    console.log('STEP host reorder');
 
     if (errors.length) throw new Error(`渲染进程错误：${errors.join(' | ')}`);
     if (mainErrors.length) throw new Error(`主进程错误：${mainErrors.join(' | ')}`);

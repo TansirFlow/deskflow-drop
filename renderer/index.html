@@ -168,7 +168,7 @@
 
             <section class="ssh-metrics" aria-label="系统指标">
               <article class="metric-card">
-                <div class="metric-head"><span>CPU</span><strong id="sshCpuValue">—</strong></div>
+                <div class="metric-head"><span>CPU</span><span class="metric-temp" id="sshCpuTemp" hidden></span><strong id="sshCpuValue">—</strong></div>
                 <div class="metric-track"><div class="metric-fill" id="sshCpuFill"></div></div>
                 <small id="sshCpuDetail">连接后显示实时指标</small>
               </article>
@@ -178,7 +178,20 @@
                 <small id="sshMemoryDetail">连接后显示实时指标</small>
               </article>
               <article class="metric-card gpu-card" id="sshGpuCard" hidden>
-                <div class="metric-head"><span>GPU</span><strong id="sshGpuValue">—</strong></div>
+                <div class="metric-head">
+                  <span>GPU</span>
+                  <span class="metric-head-tools">
+                    <label for="sshGpuColumnsSelect">每行</label>
+                    <select id="sshGpuColumnsSelect">
+                      <option value="0">自动</option>
+                      <option value="1">1</option>
+                      <option value="2">2</option>
+                      <option value="3">3</option>
+                      <option value="4">4</option>
+                    </select>
+                  </span>
+                  <strong id="sshGpuValue">—</strong>
+                </div>
                 <div class="gpu-grid" id="sshGpuGrid"></div>
               </article>
               <article class="metric-note" id="sshMetricNote" hidden></article>
@@ -364,6 +377,10 @@
           <button class="secondary-button" id="chooseSshKeyButton" type="button">选择文件</button>
         </div>
         <p class="ssh-field-hint">加密私钥请先用 <code>ssh-add</code> 加载到 agent。本应用不保存密码或口令。</p>
+        <label class="ssh-field">GPU 进程用户名匹配（可选）
+          <input id="sshHostGpuUserInput" type="text" placeholder="^/home/([^/]+)/" autocomplete="off" spellcheck="false">
+        </label>
+        <p class="ssh-field-hint">共用 root 等账号时，用正则匹配进程工作目录来识别实际用户，取第一个捕获组。</p>
         <label class="ssh-checkbox">
           <input id="sshHostAutoConnect" type="checkbox">
           <span>应用启动时自动连接</span>
@@ -449,6 +466,21 @@
     <div class="modal-actions">
       <button class="secondary-button" type="button" data-close="sshHostKeyDialog">取消</button>
       <button class="primary-button" id="sshHostKeyResetButton" type="button">重置指纹并重连</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal gpu-process-modal" id="gpuProcessDialog" aria-labelledby="gpuProcessTitle">
+    <div class="modal-header">
+      <div>
+        <p class="modal-kicker">GPU 进程</p>
+        <h2 id="gpuProcessTitle">GPU 进程</h2>
+      </div>
+      <button class="modal-close" type="button" data-close="gpuProcessDialog" aria-label="关闭">×</button>
+    </div>
+    <p class="gpu-process-meta" id="gpuProcessMeta"></p>
+    <div class="gpu-process-table" id="gpuProcessList"></div>
+    <div class="modal-actions">
+      <button class="primary-button" type="button" data-close="gpuProcessDialog">关闭</button>
     </div>
   </dialog>
 

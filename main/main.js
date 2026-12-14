@@ -43,6 +43,7 @@ function snapshot() {
     transfers: [...transfers.values()].sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0)).slice(0, 60),
     appVersion: app.getVersion(),
     update: updater?.snapshot() || null,
+    gpuColumns: Number(store.config.gpuColumns) || 0,
     sshAvailable: ssh?.available || false,
     sshHosts: ssh?.listHosts() || [],
     sshForwards: ssh?.listForwards() || []
@@ -406,6 +407,14 @@ function registerIpc() {
   ipcMain.handle('ssh:forward:start', (_event, ruleId) => ssh.startForward(ruleId));
   ipcMain.handle('ssh:forward:stop', (_event, ruleId) => ssh.stopForward(ruleId));
   ipcMain.handle('ssh:known-hosts:reset', (_event, hostId) => ssh.resetKnownHost(hostId));
+  ipcMain.handle('ssh:host:reorder', (_event, order) => ssh.reorderHosts(order));
+  ipcMain.handle('gpu:columns:save', (_event, value) => {
+    const columns = Number(value);
+    if (![0, 1, 2, 3, 4].includes(columns)) throw new Error('每行显卡数量无效');
+    store.update({ gpuColumns: columns });
+    pushState();
+    return columns;
+  });
   ipcMain.handle('notes:get', () => String(store.config.notes || ''));
   ipcMain.handle('notes:save', (_event, text) => {
     if (typeof text !== 'string') throw new Error('记事本内容无效');

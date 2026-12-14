@@ -37,16 +37,27 @@ test('parseMetricsBlock computes CPU delta, memory usage and GPU details', () =>
     'DFD_MEM MemAvailable:    250 kB',
     'DFD_LOAD 1.00 0.50 0.25 2/100 123',
     'DFD_UPTIME 3600.50',
-    'DFD_GPU 0, NVIDIA GeForce RTX 3090, 60, 1000, 24000, 55',
+    'DFD_TEMP acpitz|42000',
+    'DFD_TEMP x86_pkg_temp|61000',
+    'DFD_TEMP bogus|n/a',
+    'DFD_GPU 0, GPU-abc-123, 60, 1000, 24000, 55, NVIDIA GeForce RTX 3090',
+    'DFD_PROC 4242\tGPU-abc-123\t1000\tpython train.py\troot\t/home/alice/robot\tpython train.py --gpu 0',
     'DFD_END'
   ], null);
   assert.equal(first.metrics.cpuPercent, null);
   assert.equal(first.metrics.cores, 16);
+  assert.equal(first.metrics.cpuTemperatureC, 61);
   assert.equal(first.metrics.memory.percent, 75);
   assert.equal(first.metrics.memory.usedBytes, 750 * 1024);
   assert.deepEqual(first.metrics.load, [1, 0.5, 0.25]);
   assert.equal(first.metrics.gpus[0].name, 'NVIDIA GeForce RTX 3090');
+  assert.equal(first.metrics.gpus[0].uuid, 'GPU-abc-123');
   assert.equal(first.metrics.gpus[0].memoryTotalBytes, 24000 * 1024 ** 2);
+  assert.equal(first.metrics.processes[0].pid, 4242);
+  assert.equal(first.metrics.processes[0].user, 'root');
+  assert.equal(first.metrics.processes[0].cwd, '/home/alice/robot');
+  assert.equal(first.metrics.processes[0].gpuIndex, 0);
+  assert.equal(first.metrics.processes[0].memoryBytes, 1000 * 1024 ** 2);
   assert.equal(first.metrics.supported, true);
 
   const second = parseMetricsBlock([
@@ -226,10 +237,12 @@ test('buildForwardArgs brackets IPv6 addresses and parseGpu handles N/A fields',
   const args = buildForwardArgs(host, ipv6Rule, '/tmp/known_hosts');
   assert.ok(args.includes('[::1]:8888:[::1]:6006'));
 
-  const gpu = parseGpu('0, NVIDIA A100-SXM4-80GB, [N/A], 1024, 81920, [Not Supported]');
+  const gpu = parseGpu('0, GPU-xyz, [N/A], 1024, 81920, [Not Supported], NVIDIA A100-SXM4-80GB');
   assert.equal(gpu.index, 0);
+  assert.equal(gpu.uuid, 'GPU-xyz');
   assert.equal(gpu.utilization, null);
   assert.equal(gpu.temperature, null);
+  assert.equal(gpu.name, 'NVIDIA A100-SXM4-80GB');
   assert.equal(gpu.memoryUsedBytes, 1024 * 1024 ** 2);
   assert.equal(gpu.memoryTotalBytes, 81920 * 1024 ** 2);
 });
@@ -306,6 +319,8 @@ test('validateHostInput carries autoConnect and flagged hosts connect on start',
   const flagged = validateHostInput({ host: 'auto.local', authType: 'agent', autoConnect: true });
   assert.equal(flagged.autoConnect, true);
   assert.equal(validateHostInput({ host: 'plain.local', authType: 'agent' }).autoConnect, false);
+  assert.equal(validateHostInput({ host: 're.local', authType: 'agent', gpuUserPattern: '^/home/([^/]+)/' }).gpuUserPattern, '^/home/([^/]+)/');
+  assert.throws(() => validateHostInput({ host: 're.local', authType: 'agent', gpuUserPattern: '(' }), /正则无效/);
 
   const root = path.join(__dirname, '..', '.test-tmp', `ssh-auto-${process.pid}-${crypto.randomUUID()}`);
   await fsp.mkdir(root, { recursive: true });
@@ -334,4 +349,17 @@ test('validateHostInput carries autoConnect and flagged hosts connect on start',
   await manager.start();
   assert.equal(manager.connections.has('auto'), true);
   assert.equal(manager.connections.has('manual'), false);
+});
+
+test('reorderHosts persists the new order and ignores unknown ids', () => {
+  const config = {
+    sshHosts: ['a', 'b', 'c'].map((id) => ({
+      id, name: id.toUpperCase(), host: `${id}.local`, port: 22, username: '', jump: '', authType: 'agent', keyPath: ''
+    })),
+    sshForwards: []
+  };
+  const store = { dataDir: '/tmp', config, update(patch) { Object.assign(config, patch); return config; } };
+  const manager = new SshManager(store, { knownHostsPath: '/tmp/ssh_known_hosts_reorder' });
+  manager.reorderHosts(['c', 'unknown', 'a']);
+  assert.deepEqual(config.sshHosts.map((host) => host.id), ['c', 'a', 'b']);
 });

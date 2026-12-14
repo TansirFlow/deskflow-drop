@@ -181,6 +181,22 @@ class SshManager extends EventEmitter {
     return this.hostState(host.id);
   }
 
+  reorderHosts(order) {
+    const ids = Array.isArray(order) ? order.map((id) => String(id)) : [];
+    const byId = new Map(this.hosts.map((host) => [host.id, host]));
+    const next = [];
+    for (const id of ids) {
+      const host = byId.get(id);
+      if (host && !next.includes(host)) next.push(host);
+    }
+    for (const host of this.hosts) {
+      if (!next.includes(host)) next.push(host);
+    }
+    this.store.update({ sshHosts: next });
+    this.emitUpdate('config');
+    return this.listHosts();
+  }
+
   deleteHost(hostId) {
     const host = this.hosts.find((item) => item.id === hostId);
     if (!host) throw new Error('主机不存在');

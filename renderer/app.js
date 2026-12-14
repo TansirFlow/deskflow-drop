@@ -47,6 +47,7 @@ const els = {
   sshStatusText: $('#sshStatusText'),
   sshHostMeta: $('#sshHostMeta'),
   sshCpuValue: $('#sshCpuValue'),
+  sshCpuTemp: $('#sshCpuTemp'),
   sshCpuFill: $('#sshCpuFill'),
   sshCpuDetail: $('#sshCpuDetail'),
   sshMemoryValue: $('#sshMemoryValue'),
@@ -54,6 +55,7 @@ const els = {
   sshMemoryDetail: $('#sshMemoryDetail'),
   sshGpuCard: $('#sshGpuCard'),
   sshGpuValue: $('#sshGpuValue'),
+  sshGpuColumnsSelect: $('#sshGpuColumnsSelect'),
   sshGpuGrid: $('#sshGpuGrid'),
   sshMetricNote: $('#sshMetricNote'),
   sshForwardCount: $('#sshForwardCount'),
@@ -68,6 +70,7 @@ const els = {
   sshHostPortInput: $('#sshHostPortInput'),
   sshHostUserInput: $('#sshHostUserInput'),
   sshHostJumpInput: $('#sshHostJumpInput'),
+  sshHostGpuUserInput: $('#sshHostGpuUserInput'),
   sshHostAutoConnect: $('#sshHostAutoConnect'),
   sshAuthType: $('#sshAuthType'),
   sshKeyField: $('#sshKeyField'),
@@ -99,6 +102,10 @@ const els = {
   sshHostKeyFingerprint: $('#sshHostKeyFingerprint'),
   sshHostKeyError: $('#sshHostKeyError'),
   sshHostKeyResetButton: $('#sshHostKeyResetButton'),
+  gpuProcessDialog: $('#gpuProcessDialog'),
+  gpuProcessTitle: $('#gpuProcessTitle'),
+  gpuProcessMeta: $('#gpuProcessMeta'),
+  gpuProcessList: $('#gpuProcessList'),
   appVersion: $('#appVersion'),
   updateStatusText: $('#updateStatusText'),
   checkUpdatesButton: $('#checkUpdatesButton'),
@@ -130,7 +137,8 @@ let state = {
   sshHosts: [],
   sshForwards: [],
   appVersion: '',
-  update: null
+  update: null,
+  gpuColumns: 0
 };
 let dragDepth = 0;
 let manualMode = false;
@@ -146,6 +154,7 @@ let manualUpdateCheck = false;
 let initialStateLoaded = false;
 let notesSaveTimer = null;
 let notesLoaded = false;
+let gpuProcessIndex = null;
 let notesDirty = false;
 let notesPendingSave = false;
 const hostKeyPrompted = new Map();
@@ -579,6 +588,42 @@ function renderSshHosts() {
       sshSelectedId = host.id;
       renderSsh();
     });
+    item.draggable = true;
+    item.addEventListener('dragstart', (event) => {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData('application/x-deskflow-host', host.id);
+      item.classList.add('is-dragging');
+    });
+    item.addEventListener('dragend', () => {
+      item.classList.remove('is-dragging');
+      for (const node of els.sshHostList.querySelectorAll('.is-drop-target')) {
+        node.classList.remove('is-drop-target');
+      }
+    });
+    item.addEventListener('dragover', (event) => {
+      if (!event.dataTransfer?.types?.includes('application/x-deskflow-host')) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'move';
+      item.classList.add('is-drop-target');
+    });
+    item.addEventListener('dragleave', () => item.classList.remove('is-drop-target'));
+    item.addEventListener('drop', async (event) => {
+      event.preventDefault();
+      item.classList.remove('is-drop-target');
+      const sourceId = event.dataTransfer.getData('application/x-deskflow-host');
+      if (!sourceId || sourceId === host.id) return;
+      const ids = [...els.sshHostList.querySelectorAll('.ssh-host-item')].map((node) => node.dataset.id).filter(Boolean);
+      const from = ids.indexOf(sourceId);
+      const to = ids.indexOf(host.id);
+      if (from < 0 || to < 0) return;
+      ids.splice(to, 0, ids.splice(from, 1)[0]);
+      try {
+        await api.reorderSshHosts(ids);
+        renderSshHosts();
+      } catch (error) {
+        toast(error.message, 'error');
+      }
+    });
     els.sshHostList.append(item);
   }
 }
@@ -622,6 +667,9 @@ function updateMetricCards(metrics) {
   const cpu = metrics?.cpuPercent;
   els.sshCpuValue.textContent = !metrics ? '—' : Number.isFinite(cpu) ? `${cpu.toFixed(0)}%` : supported ? '采样中…' : '—';
   els.sshCpuFill.style.width = Number.isFinite(cpu) ? `${Math.max(0, Math.min(100, cpu))}%` : '0%';
+  const cpuTemp = metrics?.cpuTemperatureC;
+  els.sshCpuTemp.hidden = !Number.isFinite(cpuTemp);
+  if (Number.isFinite(cpuTemp)) els.sshCpuTemp.textContent = `${cpuTemp}°C`;
   const load = metrics?.load?.length ? metrics.load.map((value) => value.toFixed(2)).join(' / ') : '—';
   els.sshCpuDetail.textContent = !metrics
     ? '连接后显示实时指标'
@@ -637,9 +685,11 @@ function updateMetricCards(metrics) {
   const gpus = metrics?.gpus || [];
   els.sshGpuCard.hidden = gpus.length === 0;
   els.sshGpuValue.textContent = gpus.length ? `${gpus.length} 卡` : '—';
+  applyGpuColumns();
   renderGpuGrid(gpus);
   els.sshMetricNote.hidden = !metrics || supported;
   if (metrics && !supported) els.sshMetricNote.textContent = '当前仅支持 Linux 主机的 /proc 指标。';
+  if (els.gpuProcessDialog.open) renderGpuProcesses();
 }
 
 function createGpuCard(gpu) {
@@ -655,8 +705,88 @@ function createGpuCard(gpu) {
   const memRow = gpuMetricRow('显存', 0, '—', 'memory');
   item.append(head, utilRow.row, memRow.row);
   item._refs = { name, temperature, utilFill: utilRow.fill, utilValue: utilRow.value, memFill: memRow.fill, memValue: memRow.value };
+  item.title = '点击查看该显卡的进程';
+  item.addEventListener('click', () => openGpuProcessDialog(gpu.index));
   updateGpuCard(item, gpu);
   return item;
+}
+
+function processAccount(host, proc) {
+  const raw = proc.user || '—';
+  const pattern = host?.gpuUserPattern;
+  if (!pattern) return { label: raw, title: '' };
+  try {
+    const match = new RegExp(pattern).exec(proc.cwd || '');
+    if (match) {
+      const derived = String(match[1] || match[0] || '').trim();
+      if (derived) {
+        return {
+          label: raw && raw !== derived ? `${derived}（${raw}）` : derived,
+          title: `系统用户：${raw}\n匹配目录：${proc.cwd || ''}`
+        };
+      }
+    }
+  } catch {}
+  return { label: raw, title: proc.cwd ? `目录：${proc.cwd}` : '' };
+}
+
+function openGpuProcessDialog(index) {
+  gpuProcessIndex = index;
+  if (!els.gpuProcessDialog.open) els.gpuProcessDialog.showModal();
+  renderGpuProcesses();
+}
+
+function renderGpuProcesses() {
+  if (!els.gpuProcessList) return;
+  const host = selectedSshHost();
+  const metrics = host?.metrics;
+  const gpu = (metrics?.gpus || []).find((item) => item.index === gpuProcessIndex);
+  els.gpuProcessTitle.textContent = gpu ? `GPU ${gpu.index} · ${gpu.name}` : 'GPU 进程';
+  const processes = (metrics?.processes || [])
+    .filter((proc) => proc.gpuIndex === gpuProcessIndex)
+    .sort((a, b) => (b.memoryBytes || 0) - (a.memoryBytes || 0));
+  els.gpuProcessMeta.textContent = gpu
+    ? `${processes.length} 个进程 · 显存 ${formatBytes(gpu.memoryUsedBytes)} / ${formatBytes(gpu.memoryTotalBytes)}`
+    : '';
+  els.gpuProcessList.replaceChildren();
+  if (!processes.length) {
+    const empty = document.createElement('div');
+    empty.className = 'gpu-process-empty';
+    empty.textContent = gpu ? '该显卡当前没有计算进程' : '请先连接主机并等待指标刷新';
+    els.gpuProcessList.append(empty);
+    return;
+  }
+  const header = document.createElement('div');
+  header.className = 'gpu-process-head';
+  for (const text of ['PID', '账户', '显存', '进程 / 目录']) {
+    const cell = document.createElement('span');
+    cell.textContent = text;
+    header.append(cell);
+  }
+  els.gpuProcessList.append(header);
+  for (const proc of processes) {
+    const row = document.createElement('div');
+    row.className = 'gpu-process-row';
+    const pid = document.createElement('code');
+    pid.textContent = String(proc.pid);
+    const account = processAccount(host, proc);
+    const user = document.createElement('span');
+    user.textContent = account.label;
+    if (account.title) user.title = account.title;
+    const memory = document.createElement('span');
+    memory.textContent = formatBytes(proc.memoryBytes || 0);
+    const detail = document.createElement('div');
+    detail.className = 'gpu-process-name';
+    const name = document.createElement('strong');
+    name.textContent = proc.name || proc.cmd || `PID ${proc.pid}`;
+    name.title = proc.cmd || proc.name || '';
+    const cwd = document.createElement('span');
+    cwd.textContent = proc.cwd || '（目录不可见）';
+    cwd.title = proc.cwd || '';
+    detail.append(name, cwd);
+    row.append(pid, user, memory, detail);
+    els.gpuProcessList.append(row);
+  }
 }
 
 function updateGpuCard(item, gpu) {
@@ -701,6 +831,14 @@ function renderGpuGrid(gpus) {
   }
   for (const gpu of gpus) {
     updateGpuCard(gpuCards.get(String(gpu.index)), gpu);
+  }
+}
+
+function applyGpuColumns() {
+  const columns = Number(state.gpuColumns) || 0;
+  els.sshGpuGrid.style.gridTemplateColumns = columns ? `repeat(${columns}, minmax(0, 1fr))` : '';
+  if (els.sshGpuColumnsSelect.value !== String(columns)) {
+    els.sshGpuColumnsSelect.value = String(columns);
   }
 }
 
@@ -987,6 +1125,7 @@ function openSshHostDialog(host = null) {
   els.sshHostPortInput.value = host?.port || 22;
   els.sshHostUserInput.value = host?.username || '';
   els.sshHostJumpInput.value = host?.jump || '';
+  els.sshHostGpuUserInput.value = host?.gpuUserPattern || '';
   els.sshHostAutoConnect.checked = Boolean(host?.autoConnect);
   els.sshAuthType.value = host?.authType || 'key';
   els.sshKeyPathInput.value = host?.keyPath || '~/.ssh/id_ed25519';
@@ -1006,6 +1145,7 @@ function sshHostPayload() {
     port: Number(els.sshHostPortInput.value),
     username: els.sshHostUserInput.value.trim(),
     jump: els.sshHostJumpInput.value.trim(),
+    gpuUserPattern: els.sshHostGpuUserInput.value.trim(),
     autoConnect: els.sshHostAutoConnect.checked,
     authType: els.sshAuthType.value,
     keyPath: els.sshKeyPathInput.value.trim()
@@ -1300,6 +1440,16 @@ function bindEvents() {
     queueNotesSave(0);
   });
   els.addSshForwardButton.addEventListener('click', () => openSshForwardDialog());
+  els.sshGpuColumnsSelect.addEventListener('change', async () => {
+    const columns = Number(els.sshGpuColumnsSelect.value) || 0;
+    state.gpuColumns = columns;
+    applyGpuColumns();
+    try {
+      await api.saveGpuColumns(columns);
+    } catch (error) {
+      toast(error.message, 'error');
+    }
+  });
   els.sshForwardDirection.addEventListener('change', updateSshForwardHint);
   for (const input of [els.sshForwardBindHost, els.sshForwardBindPort, els.sshForwardTargetHost, els.sshForwardTargetPort]) {
     input.addEventListener('input', updateSshForwardHint);

@@ -27,6 +27,8 @@ contextBridge.exposeInMainWorld('deskflow', {
   startSshForward: (ruleId) => ipcRenderer.invoke('ssh:forward:start', ruleId),
   stopSshForward: (ruleId) => ipcRenderer.invoke('ssh:forward:stop', ruleId),
   resetSshHostKey: (hostId) => ipcRenderer.invoke('ssh:known-hosts:reset', hostId),
+  reorderSshHosts: (order) => ipcRenderer.invoke('ssh:host:reorder', order),
+  saveGpuColumns: (value) => ipcRenderer.invoke('gpu:columns:save', value),
   getNotes: () => ipcRenderer.invoke('notes:get'),
   saveNotes: (text) => ipcRenderer.invoke('notes:save', text),
   checkUpdates: () => ipcRenderer.invoke('update:check'),

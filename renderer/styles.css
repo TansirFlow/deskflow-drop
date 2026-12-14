@@ -348,7 +348,10 @@ body[data-page="notes"] .notes-page { display: grid; }
   text-align: left;
 }
 .ssh-host-item:hover { background: rgba(255, 255, 255, .7); }
+.ssh-host-item[draggable="true"] { cursor: grab; }
 .ssh-host-item.is-active { border-color: var(--line-strong); background: var(--paper); }
+.ssh-host-item.is-dragging { opacity: .45; cursor: grabbing; }
+.ssh-host-item.is-drop-target { border-color: var(--cobalt); background: #f5f8ff; }
 .ssh-host-copy { min-width: 0; }
 .ssh-host-copy strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .ssh-host-copy small { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 10px; }
@@ -391,6 +394,9 @@ body[data-page="notes"] .notes-page { display: grid; }
 .metric-card { padding: 15px 16px; border: 1px solid var(--line); border-radius: var(--radius-medium); background: linear-gradient(180deg, rgba(255, 255, 255, .96) 0%, rgba(248, 251, 252, .92) 100%); box-shadow: 0 1px 2px rgba(18, 39, 54, .03), 0 8px 22px rgba(18, 39, 54, .04); }
 .metric-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .metric-head span { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .04em; }
+.metric-head-tools { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); font-size: 9.5px; white-space: nowrap; }
+.metric-head-tools label { white-space: nowrap; }
+.metric-head-tools select { height: 24px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); color: var(--ink); font-size: 10px; }
 .metric-head strong { font-size: 24px; line-height: 1; letter-spacing: -.8px; font-variant-numeric: tabular-nums; }
 .metric-track { height: 6px; margin: 10px 0 8px; overflow: hidden; border-radius: 3px; background: #e3eaef; }
 .metric-fill { height: 100%; border-radius: inherit; background: var(--cobalt); transition: width .25s ease; }
@@ -399,14 +405,26 @@ body[data-page="notes"] .notes-page { display: grid; }
 .metric-card small { color: var(--muted); font-size: 10px; }
 .gpu-card { grid-column: 1 / -1; }
 .gpu-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; margin-top: 12px; }
-.gpu-item { padding: 12px 13px 11px; border: 1px solid #dce7ed; border-radius: 10px; background: linear-gradient(180deg, #fbfdfe 0%, #f5f9fb 100%); box-shadow: 0 1px 2px rgba(18, 39, 54, .04); }
+.gpu-item { padding: 12px 13px 11px; border: 1px solid #dce7ed; border-radius: 10px; background: linear-gradient(180deg, #fbfdfe 0%, #f5f9fb 100%); box-shadow: 0 1px 2px rgba(18, 39, 54, .04); cursor: pointer; transition: border-color .15s ease, box-shadow .15s ease; }
+.gpu-item:hover { border-color: var(--cobalt); box-shadow: 0 2px 12px rgba(35, 87, 216, .12); }
 .gpu-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .gpu-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
-.gpu-temp { flex: 0 0 auto; padding: 2px 7px; border-radius: 999px; background: #edf3f6; color: #54707f; font-size: 9.5px; font-variant-numeric: tabular-nums; }
+.gpu-temp, .metric-temp { flex: 0 0 auto; padding: 2px 7px; border-radius: 999px; background: #edf3f6; color: #54707f; font-size: 9.5px; font-variant-numeric: tabular-nums; }
 .gpu-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 10px; margin-top: 8px; }
 .gpu-label { color: var(--muted); font-size: 9px; font-weight: 650; white-space: nowrap; }
 .gpu-row .metric-track { margin: 0; height: 6px; }
 .gpu-value { color: var(--ink); font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.gpu-process-modal { padding: 26px; width: min(760px, calc(100vw - 40px)); }
+.gpu-process-meta { margin: 0 0 12px; color: var(--muted); font-size: 10.5px; }
+.gpu-process-table { display: flex; flex-direction: column; gap: 6px; max-height: 52vh; overflow-y: auto; }
+.gpu-process-head, .gpu-process-row { display: grid; grid-template-columns: 64px 128px 86px minmax(0, 1fr); gap: 12px; align-items: start; }
+.gpu-process-head { padding: 0 10px 2px; color: var(--muted); font-size: 9.5px; font-weight: 700; }
+.gpu-process-row { padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafb; font-size: 10.5px; }
+.gpu-process-row code { color: var(--ink); font-family: "SFMono-Regular", Consolas, monospace; font-size: 10px; }
+.gpu-process-name { min-width: 0; }
+.gpu-process-name strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; }
+.gpu-process-name span { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 9.5px; }
+.gpu-process-empty { padding: 22px; border: 1px dashed var(--line-strong); border-radius: 8px; color: var(--muted); font-size: 11px; text-align: center; }
 .metric-note { grid-column: 1 / -1; padding: 10px; border-left: 3px solid var(--orange); border-radius: 0 6px 6px 0; background: var(--orange-soft); color: #805844; font-size: 10px; }
 .metric-note[hidden] { display: none; }
 

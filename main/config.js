@@ -20,6 +20,7 @@ function defaultConfig(dataDir) {
     pairing: null,
     notes: '',
     updateProxy: '',
+    gpuColumns: 0,
     sshHosts: [],
     sshForwards: []
   };
