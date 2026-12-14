@@ -232,3 +232,46 @@ test('cancelling an active upload or download cleans up temporary part files', a
   const leftovers2 = (await fs.readdir(storeB.config.receiveDir)).filter((name) => name.endsWith('.part'));
   assert.deepEqual(leftovers2, []);
 });
+
+test('the receiver records the initiator and can transfer back', async (t) => {
+  const root = await makeRoot(t);
+  const storeA = fakeStore(root, 'initiator');
+  const storeB = fakeStore(root, 'receiver');
+  await fs.mkdir(storeA.config.receiveDir, { recursive: true });
+  await fs.mkdir(storeB.config.receiveDir, { recursive: true });
+  networkA = new NetworkService(storeA, { httpPort: 0, udpPort: 0, advertise: false });
+  networkB = new NetworkService(storeB, { httpPort: 0, udpPort: 0, advertise: false });
+  await Promise.all([networkA.start(), networkB.start()]);
+
+  // A legacy verify without peer headers must not create a pairing on the receiver.
+  await new Promise((resolve, reject) => {
+    const request = http.get({
+      hostname: '127.0.0.1',
+      port: networkB.info.httpPort,
+      path: '/api/verify',
+      headers: { Authorization: `Bearer ${storeB.config.pairingCode}` }
+    }, (response) => {
+      response.resume();
+      response.on('end', resolve);
+    });
+    request.on('error', reject);
+  });
+  assert.ok(!storeB.config.pairing);
+
+  const paired = [];
+  networkB.on('paired', (peer) => paired.push(peer));
+  await networkA.connect({ host: '127.0.0.1', port: networkB.info.httpPort }, storeB.config.pairingCode);
+  assert.equal(paired.length, 1);
+
+  const pairingB = storeB.config.pairing;
+  assert.equal(pairingB.peerId, storeA.config.peerId);
+  assert.equal(pairingB.code, storeA.config.pairingCode);
+  assert.equal(pairingB.host, '127.0.0.1');
+  assert.equal(pairingB.port, networkA.info.httpPort);
+
+  const file = path.join(root, 'reply.txt');
+  await fs.writeFile(file, 'hello back');
+  const [result] = await networkB.sendFiles(pairingB, [file]);
+  assert.equal(await fs.readFile(result.savedPath, 'utf8'), 'hello back');
+  assert.equal(path.dirname(result.savedPath), storeA.config.receiveDir);
+});

@@ -75,6 +75,11 @@ const artifacts = path.join(root, '.artifacts');
     await page.waitForFunction(() => window.deskflow && document.querySelector('#ownPairingCode').textContent.includes(' '));
     const initial = await page.evaluate(() => window.deskflow.getState());
     if (!initial.pairingCode || !initial.receiveDir) throw new Error('应用状态未正确初始化');
+    const receiveUi = await page.evaluate(() => ({
+      hasOpen: Boolean(document.querySelector('#openReceiveFolderButton')),
+      receivePath: document.querySelector('#receivePath').textContent
+    }));
+    if (!receiveUi.hasOpen || !receiveUi.receivePath) throw new Error(`接收位置区域不完整：${JSON.stringify(receiveUi)}`);
     console.log('STEP state');
     await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-main.png') });
 

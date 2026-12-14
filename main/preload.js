@@ -11,6 +11,7 @@ contextBridge.exposeInMainWorld('deskflow', {
   connect: (payload) => ipcRenderer.invoke('connection:connect', payload),
   disconnect: () => ipcRenderer.invoke('connection:disconnect'),
   chooseFolder: () => ipcRenderer.invoke('folder:choose'),
+  openReceiveFolder: () => ipcRenderer.invoke('folder:open-receive'),
   chooseFiles: () => ipcRenderer.invoke('files:choose'),
   reveal: (transferId) => ipcRenderer.invoke('folder:reveal', transferId),
   sendFiles: (paths) => ipcRenderer.invoke('files:send', paths),

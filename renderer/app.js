@@ -1320,6 +1320,11 @@ function bindEvents() {
       if (folder) toast(`接收位置已更改：${folder}`, 'success');
     } catch (error) { toast(error.message, 'error'); }
   });
+  $('#openReceiveFolderButton').addEventListener('click', async () => {
+    try {
+      await api.openReceiveFolder();
+    } catch (error) { toast(error.message, 'error'); }
+  });
   $('#chooseFilesButton').addEventListener('click', chooseAndSend);
   els.dropzone.addEventListener('click', chooseAndSend);
   els.dropzone.addEventListener('keydown', (event) => {

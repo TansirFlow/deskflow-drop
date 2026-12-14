@@ -271,12 +271,24 @@ class NetworkService extends EventEmitter {
 
   verify(peer, code) {
     return new Promise((resolve, reject) => {
+      const self = this.info;
+      const selfCode = String(this.config.pairingCode || '');
+      // The extra headers let the receiver pair back, so one completed
+      // connection makes both machines able to send to each other.
+      const headers = { Authorization: `Bearer ${code}` };
+      if (selfCode) {
+        headers['X-Peer-Id'] = String(self.peerId || '');
+        headers['X-Peer-Name'] = encodeURIComponent(String(self.name || '').slice(0, 80));
+        headers['X-Peer-Platform'] = String(self.platform || 'unknown');
+        headers['X-Peer-Port'] = String(self.httpPort || 0);
+        headers['X-Pairing-Code'] = selfCode;
+      }
       const request = http.get({
         hostname: peer.host,
         port: peer.port,
         path: '/api/verify',
         timeout: 5000,
-        headers: { Authorization: `Bearer ${code}` }
+        headers
       }, async (response) => {
         try {
           const body = await readResponse(response);
@@ -292,6 +304,39 @@ class NetworkService extends EventEmitter {
     });
   }
 
+  // A successful verify also tells the receiver who called, so it can show the
+  // same pairing and send files back without the user entering codes twice.
+  acceptPairing(request) {
+    const headers = request.headers || {};
+    const peerId = String(headers['x-peer-id'] || '').trim().slice(0, 120);
+    const port = Number(headers['x-peer-port']);
+    const code = String(headers['x-pairing-code'] || '').trim().toUpperCase();
+    if (!peerId || !Number.isInteger(port) || port < 1 || port > 65535) return;
+    if (!/^[A-F0-9]{20}$/.test(code)) return;
+    if (peerId === this.info.peerId) return;
+    let name = '';
+    try { name = decodeURIComponent(String(headers['x-peer-name'] || '')); } catch {}
+    const platform = ['darwin', 'win32', 'linux'].includes(String(headers['x-peer-platform']))
+      ? String(headers['x-peer-platform'])
+      : 'unknown';
+    const host = String(request.socket?.remoteAddress || '').replace(/^::ffff:/i, '');
+    if (!host) return;
+    const peer = {
+      peerId,
+      name: (name || host).slice(0, 80),
+      platform,
+      host,
+      port
+    };
+    const pairing = { ...peer, code };
+    try {
+      if (this.store?.update) this.store.update({ pairing });
+      else if (typeof this.config.update === 'function') this.config.update({ pairing });
+      else this.config.pairing = pairing;
+    } catch {}
+    this.emit('paired', peer);
+  }
+
   async handleRequest(request, response) {
     try {
       const url = new URL(request.url, 'http://localhost');
@@ -302,6 +347,7 @@ class NetworkService extends EventEmitter {
         return sendJson(response, 401, { ok: false, error: '配对码无效' }, { Connection: 'close' });
       }
       if (request.method === 'GET' && url.pathname === '/api/verify') {
+        this.acceptPairing(request);
         return sendJson(response, 200, { ok: true, info: this.info });
       }
       if (request.method === 'POST' && url.pathname === '/api/upload') {

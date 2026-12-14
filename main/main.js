@@ -329,6 +329,13 @@ function registerIpc() {
     pushState();
     return receiveDir;
   });
+  ipcMain.handle('folder:open-receive', async () => {
+    const receiveDir = store.config.receiveDir;
+    await fs.mkdir(receiveDir, { recursive: true });
+    const error = await shell.openPath(receiveDir);
+    if (error) throw new Error(error);
+    return true;
+  });
   ipcMain.handle('folder:reveal', async (_event, transferId) => {
     const transfer = transfers.get(transferId);
     if (!transfer?.savedPath) return false;
@@ -465,6 +472,7 @@ app.on('ready', async () => {
   network.on('peers', pushState);
   network.on('connecting', () => { connecting = true; pushState(); });
   network.on('connected', (peer) => { connectedPeer = peer; connecting = false; pushState(); });
+  network.on('paired', (peer) => { connectedPeer = peer; pushState(); });
   network.on('disconnected', (error) => { connecting = false; pushState(); });
   network.on('start', (item) => upsertTransfer({ ...item, status: item.direction === 'sent' ? 'sending' : 'receiving' }));
   network.on('progress', (item) => {
