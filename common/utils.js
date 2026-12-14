@@ -2,7 +2,21 @@
 
 const path = require('node:path');
 
-const WINDOWS_RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i;
+const WINDOWS_RESERVED = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\s*\.|$)/i;
+const MAX_FILENAME_BYTES = 180;
+
+function truncateUtf8(text, maxBytes) {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text;
+  let result = '';
+  let bytes = 0;
+  for (const char of text) {
+    const charBytes = Buffer.byteLength(char, 'utf8');
+    if (bytes + charBytes > maxBytes) break;
+    result += char;
+    bytes += charBytes;
+  }
+  return result;
+}
 
 function safeFilename(input) {
   let name = String(input || 'download').normalize('NFC');
@@ -10,9 +24,13 @@ function safeFilename(input) {
   name = name.replace(/^[\s.]+|[\s.]+$/g, '');
   if (!name) name = 'download';
   if (WINDOWS_RESERVED.test(name)) name = `_${name}`;
-  if (name.length > 180) {
-    const extension = path.extname(name).slice(0, 20);
-    name = `${name.slice(0, 180 - extension.length)}${extension}`;
+  if (Buffer.byteLength(name, 'utf8') > MAX_FILENAME_BYTES) {
+    const rawExt = path.extname(name);
+    const extension = rawExt && Buffer.byteLength(rawExt, 'utf8') <= 24 ? rawExt : '';
+    const stemLimit = Math.max(1, MAX_FILENAME_BYTES - Buffer.byteLength(extension, 'utf8'));
+    const stem = truncateUtf8(name.slice(0, name.length - rawExt.length), stemLimit).replace(/[\s.]+$/g, '');
+    name = `${stem || 'download'}${extension}`;
+    if (WINDOWS_RESERVED.test(name)) name = `_${name}`;
   }
   return name;
 }

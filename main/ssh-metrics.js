@@ -11,11 +11,11 @@ const MAX_HOST_LENGTH = 253;
 const MONITOR_SCRIPT = [
   'while :; do',
   "  printf 'DFD_BEGIN %s\\n' \"$(date +%s)\"",
-  "  printf 'DFD_SYS %s|%s|%s\\n' \"$(uname -s)\" \"$(hostname)\" \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN)\"",
-  "  head -1 /proc/stat | sed 's/^/DFD_CPU /'",
-  "  grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo | sed 's/^/DFD_MEM /'",
-  "  printf 'DFD_LOAD %s\\n' \"$(cat /proc/loadavg)\"",
-  "  printf 'DFD_UPTIME %s\\n' \"$(cut -d' ' -f1 /proc/uptime)\"",
+  "  printf 'DFD_SYS %s|%s|%s\\n' \"$(uname -s)\" \"$(hostname)\" \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"",
+  "  head -n 1 /proc/stat 2>/dev/null | sed 's/^/DFD_CPU /'",
+  "  grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo 2>/dev/null | sed 's/^/DFD_MEM /'",
+  "  printf 'DFD_LOAD %s\\n' \"$(cat /proc/loadavg 2>/dev/null)\"",
+  "  printf 'DFD_UPTIME %s\\n' \"$(cut -d' ' -f1 /proc/uptime 2>/dev/null)\"",
   '  if command -v nvidia-smi >/dev/null 2>&1; then',
   '    if command -v timeout >/dev/null 2>&1; then',
   "      timeout 3 nvidia-smi --query-gpu=index,name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
@@ -240,8 +240,13 @@ function buildTestArgs(host, knownHostsPath) {
   ];
 }
 
+function formatForwardHost(host) {
+  const value = String(host || '').trim();
+  return value.includes(':') && !value.startsWith('[') ? `[${value}]` : value;
+}
+
 function buildForwardArgs(host, rule, knownHostsPath) {
-  const spec = `${rule.bindHost}:${rule.bindPort}:${rule.targetHost}:${rule.targetPort}`;
+  const spec = `${formatForwardHost(rule.bindHost)}:${rule.bindPort}:${formatForwardHost(rule.targetHost)}:${rule.targetPort}`;
   return [
     ...buildBaseSshArgs(host, knownHostsPath),
     '-N',
@@ -270,21 +275,29 @@ function parseMeminfo(lines) {
   return values;
 }
 
+function parseOptionalNumber(text) {
+  const trimmed = String(text || '').trim();
+  if (!trimmed || /^\[?(?:N\/A|Not Supported)\]?$/i.test(trimmed)) return null;
+  const value = Number(trimmed);
+  return Number.isFinite(value) ? value : null;
+}
+
 function parseGpu(line) {
   const parts = String(line || '').split(',').map((part) => part.trim());
   if (parts.length < 6) return null;
   const index = Number(parts[0]);
-  const temperature = Number(parts[parts.length - 1]);
-  const memoryTotal = Number(parts[parts.length - 2]);
-  const memoryUsed = Number(parts[parts.length - 3]);
-  const utilization = Number(parts[parts.length - 4]);
-  if (![index, temperature, memoryTotal, memoryUsed, utilization].every(Number.isFinite)) return null;
+  const temperature = parseOptionalNumber(parts[parts.length - 1]);
+  const memoryTotal = parseOptionalNumber(parts[parts.length - 2]);
+  const memoryUsed = parseOptionalNumber(parts[parts.length - 3]);
+  const utilization = parseOptionalNumber(parts[parts.length - 4]);
+  if (!Number.isFinite(index)) return null;
+  if (utilization === null && (memoryTotal === null || memoryUsed === null)) return null;
   return {
     index,
     name: parts.slice(1, parts.length - 4).join(', ') || `GPU ${index}`,
-    utilization: Math.max(0, Math.min(100, utilization)),
-    memoryUsedBytes: Math.max(0, memoryUsed) * 1024 ** 2,
-    memoryTotalBytes: Math.max(0, memoryTotal) * 1024 ** 2,
+    utilization: utilization === null ? null : Math.max(0, Math.min(100, utilization)),
+    memoryUsedBytes: memoryUsed === null ? 0 : Math.max(0, memoryUsed) * 1024 ** 2,
+    memoryTotalBytes: memoryTotal === null ? 0 : Math.max(0, memoryTotal) * 1024 ** 2,
     temperature
   };
 }

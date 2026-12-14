@@ -128,3 +128,107 @@ test('upload endpoint rejects requests without the pairing token', async (t) => 
   assert.equal(status, 401);
   assert.deepEqual(await fs.readdir(config.receiveDir), []);
 });
+
+test('rememberPeer refreshes lastSeen and suppresses redundant peer events', async (t) => {
+  const root = await makeRoot(t);
+  const store = fakeStore(root, 'observer');
+  networkA = new NetworkService(store, { httpPort: 0, udpPort: 0, advertise: false });
+
+  let emits = 0;
+  networkA.on('peers', () => { emits += 1; });
+
+  const packet = { peerId: 'peer-1', name: 'Office Mac', platform: 'darwin', httpPort: 47822 };
+  networkA.rememberPeer(packet, '192.168.1.10');
+  assert.equal(emits, 1);
+
+  const stored = networkA.peers.get('peer-1');
+  stored.lastSeen = Date.now() - 20000;
+  networkA.rememberPeer(packet, '192.168.1.10');
+  assert.equal(emits, 1, 'unchanged peer info must not emit redundant events');
+  assert.ok(Date.now() - networkA.peers.get('peer-1').lastSeen < 1000, 'lastSeen must be refreshed');
+
+  networkA.prunePeers();
+  assert.equal(networkA.peerList.length, 1, 'refreshed peer must not be pruned');
+
+  networkA.rememberPeer({ ...packet, name: 'Renamed Mac' }, '192.168.1.10');
+  assert.equal(emits, 2, 'changed peer info must emit peers update');
+});
+
+test('concurrent uploads with identical names and long CJK filenames succeed cleanly without requestTimeout', async (t) => {
+  const root = await makeRoot(t);
+  const storeA = fakeStore(root, 'sender');
+  const storeB = fakeStore(root, 'receiver');
+  await fs.mkdir(storeA.config.receiveDir, { recursive: true });
+  await fs.mkdir(storeB.config.receiveDir, { recursive: true });
+  networkA = new NetworkService(storeA, { httpPort: 0, udpPort: 0, advertise: false });
+  networkB = new NetworkService(storeB, { httpPort: 0, udpPort: 0, advertise: false });
+  await Promise.all([networkA.start(), networkB.start()]);
+
+  assert.equal(networkB.server.requestTimeout, 0, 'server.requestTimeout must be disabled for large transfers');
+
+  await networkA.connect({ host: '127.0.0.1', port: networkB.info.httpPort }, storeB.config.pairingCode);
+
+  const sameFile = path.join(root, 'concurrent.bin');
+  const data = crypto.randomBytes(64 * 1024);
+  await fs.writeFile(sameFile, data);
+
+  const results = await Promise.all([
+    networkA.sendOne(storeA.config.pairing, sameFile),
+    networkA.sendOne(storeA.config.pairing, sameFile),
+    networkA.sendOne(storeA.config.pairing, sameFile)
+  ]);
+  const names = results.map((item) => path.basename(item.savedPath)).sort();
+  assert.deepEqual(names, ['concurrent (1).bin', 'concurrent (2).bin', 'concurrent.bin']);
+
+  // Long CJK filename exceeding 255 UTF-8 bytes before truncation
+  const longSource = path.join(root, `${'报'.repeat(80)}.txt`);
+  await fs.writeFile(longSource, 'hello long cjk');
+  const longResult = await networkA.sendOne(storeA.config.pairing, longSource);
+  assert.equal(await fs.readFile(longResult.savedPath, 'utf8'), 'hello long cjk');
+  assert.ok(Buffer.byteLength(path.basename(longResult.savedPath), 'utf8') <= 180);
+
+  // Unpaired send fails cleanly without throwing TypeError
+  storeA.config.pairing = null;
+  await assert.rejects(() => networkA.sendOne({ host: '127.0.0.1', port: networkB.info.httpPort }, sameFile), /未配对/);
+});
+
+test('cancelling an active upload or download cleans up temporary part files', async (t) => {
+  const root = await makeRoot(t);
+  const storeA = fakeStore(root, 'sender-cancel');
+  const storeB = fakeStore(root, 'receiver-cancel');
+  await fs.mkdir(storeA.config.receiveDir, { recursive: true });
+  await fs.mkdir(storeB.config.receiveDir, { recursive: true });
+  networkA = new NetworkService(storeA, { httpPort: 0, udpPort: 0, advertise: false });
+  networkB = new NetworkService(storeB, { httpPort: 0, udpPort: 0, advertise: false });
+  await Promise.all([networkA.start(), networkB.start()]);
+  await networkA.connect({ host: '127.0.0.1', port: networkB.info.httpPort }, storeB.config.pairingCode);
+
+  const bigFile = path.join(root, 'large.bin');
+  await fs.writeFile(bigFile, crypto.randomBytes(4 * 1024 * 1024));
+
+  const uploadPromise = networkA.sendOne(storeA.config.pairing, bigFile, { id: 'cancel-me' });
+  networkA.once('start', (item) => {
+    if (item.id === 'cancel-me') networkA.cancelUpload('cancel-me');
+  });
+  await assert.rejects(() => uploadPromise, /已取消发送/);
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  const leftovers = (await fs.readdir(storeB.config.receiveDir)).filter((name) => name.endsWith('.part'));
+  assert.deepEqual(leftovers, []);
+
+  // Receiver generates its own transferId (no loopback collision) and cancelDownload cleans up cleanly
+  let receivedId = '';
+  let receiveError = '';
+  networkB.once('start', (item) => {
+    receivedId = item.id;
+    assert.notEqual(receivedId, 'sender-loopback-id');
+    networkB.cancelDownload(receivedId);
+  });
+  networkB.once('failed', (item) => {
+    if (item.id === receivedId) receiveError = item.error;
+  });
+  await assert.rejects(() => networkA.sendOne(storeA.config.pairing, bigFile, { id: 'sender-loopback-id' }));
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.equal(receiveError, '已取消接收');
+  const leftovers2 = (await fs.readdir(storeB.config.receiveDir)).filter((name) => name.endsWith('.part'));
+  assert.deepEqual(leftovers2, []);
+});

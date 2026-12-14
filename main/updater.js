@@ -10,8 +10,11 @@ const crypto = require('node:crypto');
 const DEFAULT_REPO = 'TansirFlow/deskflow-drop';
 const CHECK_INTERVAL = 6 * 60 * 60 * 1000;
 const START_DELAY = 20 * 1000;
+const REQUEST_TIMEOUT = 20 * 1000;
+const DOWNLOAD_IDLE_TIMEOUT = 45 * 1000;
 const TEXT_LIMIT = 2 * 1024 * 1024;
 const INSTALLER_PATTERN = /\.(dmg|exe|AppImage)$/i;
+const { isPathInside } = require('../common/utils');
 
 function parseVersion(value) {
   const text = String(value || '').trim().replace(/^v/i, '').split(/[-+]/)[0];
@@ -91,7 +94,7 @@ function assetUrl(repo, tag, name) {
 // '' / 'system' = follow the OS proxy settings; 'direct' = no proxy;
 // otherwise an explicit http(s):// or socks5:// proxy for slow networks.
 function normalizeProxy(value) {
-  const text = String(value || '').trim();
+  const text = String(value || '').trim().replace(/\/+$/, '');
   if (!text || text === 'system') return { mode: 'system' };
   if (text === 'direct') return { mode: 'direct' };
   const match = text.match(/^(https?|socks5h?):\/\/([A-Za-z0-9.-]+|\[[0-9a-fA-F:.]+\]):(\d{1,5})$/);
@@ -104,35 +107,54 @@ function normalizeProxy(value) {
 
 // Uses Electron's network stack with a dedicated session so the proxy choice
 // (system / direct / manual) applies deterministically to update traffic.
-async function electronRequest(url, proxy) {
+async function electronRequest(url, proxy, timeoutMs = REQUEST_TIMEOUT) {
   const { net, session } = require('electron');
   if (!net || typeof net.request !== 'function') throw new Error('当前环境不支持网络请求');
   const ses = session.fromPartition('deskflow-drop-update');
   await ses.setProxy(normalizeProxy(proxy));
   return new Promise((resolve, reject) => {
+    let settled = false;
     const request = net.request({ url, redirect: 'follow', session: ses });
     request.setHeader('User-Agent', 'DeskFlow-Drop-Updater');
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { request.abort(); } catch {}
+      reject(new Error('请求超时，请检查网络或代理设置'));
+    }, timeoutMs);
+    timer.unref?.();
+    const done = (error, response) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve({ request, response });
+    };
     request.once('response', (response) => {
       if (response.statusCode >= 400) {
         response.resume();
-        reject(new Error(`HTTP ${response.statusCode}`));
+        done(new Error(`HTTP ${response.statusCode}`));
         return;
       }
-      resolve(response);
+      done(null, response);
     });
-    request.once('error', reject);
+    request.once('error', (error) => done(error));
+    request.once('abort', () => done(new Error('请求已中断')));
     request.end();
   });
 }
 
-function readStream(stream, limit = TEXT_LIMIT) {
+function readStream(stream, limit = TEXT_LIMIT, timeoutMs = REQUEST_TIMEOUT) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
     let settled = false;
+    const timer = setTimeout(() => fail(new Error('读取响应超时，请检查网络或代理设置')), timeoutMs);
+    timer.unref?.();
     const fail = (error) => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       stream.destroy?.();
       reject(error);
     };
@@ -142,46 +164,86 @@ function readStream(stream, limit = TEXT_LIMIT) {
       chunks.push(chunk);
     });
     stream.once('error', fail);
+    stream.once('aborted', () => fail(new Error('连接意外中断')));
     stream.once('end', () => {
       if (settled) return;
       settled = true;
+      clearTimeout(timer);
       resolve(Buffer.concat(chunks).toString('utf8'));
     });
   });
 }
 
 async function requestText(url, proxy) {
-  return readStream(await electronRequest(url, proxy));
+  const { response } = await electronRequest(url, proxy, REQUEST_TIMEOUT);
+  return readStream(response, TEXT_LIMIT, REQUEST_TIMEOUT);
 }
 
 async function downloadFile(url, dest, onProgress, proxy) {
-  const response = await electronRequest(url, proxy);
-  const total = Number(response.headers['content-length'] || 0) || 0;
+  const { request, response } = await electronRequest(url, proxy, REQUEST_TIMEOUT);
+  const rawLength = Array.isArray(response.headers['content-length'])
+    ? response.headers['content-length'][0]
+    : response.headers['content-length'];
+  const total = Number(rawLength || 0) || 0;
   await fsp.mkdir(path.dirname(dest), { recursive: true });
-  const part = `${dest}.part`;
-  await new Promise((resolve, reject) => {
-    const out = fs.createWriteStream(part);
-    let received = 0;
-    response.on('data', (chunk) => {
-      received += chunk.length;
-      onProgress?.(received, total);
+  const part = `${dest}.${crypto.randomBytes(4).toString('hex')}.part`;
+  try {
+    const received = await new Promise((resolve, reject) => {
+      const out = fs.createWriteStream(part);
+      let bytes = 0;
+      let settled = false;
+      let idleTimer = null;
+      const resetIdle = () => {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(() => fail(new Error('下载超时，请检查网络或切换代理')), DOWNLOAD_IDLE_TIMEOUT);
+        idleTimer.unref?.();
+      };
+      const fail = (error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(idleTimer);
+        try { request.abort(); } catch {}
+        response.destroy?.();
+        out.destroy();
+        reject(error);
+      };
+      resetIdle();
+      response.on('data', (chunk) => {
+        bytes += chunk.length;
+        resetIdle();
+        onProgress?.(bytes, total);
+      });
+      response.once('error', fail);
+      response.once('aborted', () => fail(new Error('下载连接意外中断')));
+      out.once('error', fail);
+      out.once('finish', () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(idleTimer);
+        resolve(bytes);
+      });
+      response.pipe(out);
     });
-    response.once('error', reject);
-    out.once('error', reject);
-    out.once('finish', resolve);
-    response.pipe(out);
-  });
-  await fsp.rename(part, dest);
+    if (total > 0 && received !== total) {
+      throw new Error('下载文件不完整，请重试');
+    }
+    await fsp.rename(part, dest);
+  } catch (error) {
+    await fsp.rm(part, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 // Builds the PowerShell payload that waits for this app to exit (PID plus start
 // time, so a reused PID cannot block it) and then runs the silent installer.
 // Passed via -EncodedCommand: no batch file, no window, no overwrite races.
 function buildWindowsInstallScript(pid, installerPath) {
+  const numericPid = Number(pid);
+  if (!Number.isInteger(numericPid) || numericPid <= 0) throw new Error('无效的进程 ID');
   const escaped = String(installerPath).replace(/'/g, "''");
   return [
     "$ErrorActionPreference = 'SilentlyContinue'",
-    `$processId = ${Number(pid)}`,
+    `$processId = ${numericPid}`,
     '$old = Get-Process -Id $processId',
     'if ($old) {',
     '  $start = $old.StartTime',
@@ -278,7 +340,7 @@ class Updater extends EventEmitter {
     this.patch({ status: 'checking', error: '', progress: 0, checkedAt: Date.now() });
     const raw = await this.requestText(`https://api.github.com/repos/${this.repo}/releases/latest`, this.proxy);
     const release = JSON.parse(raw);
-    if (!release || release.draft) {
+    if (!release || release.draft || release.prerelease) {
       this.patch({ status: 'up-to-date', version: this.currentVersion, checkedAt: Date.now() });
       return this.snapshot();
     }
@@ -311,7 +373,11 @@ class Updater extends EventEmitter {
   }
 
   async download({ asset, sumsAsset, tag, base }) {
-    const dest = path.join(this.downloadDir, asset.name);
+    const safeAssetName = path.basename(String(asset.name || ''));
+    const dest = path.join(this.downloadDir, safeAssetName);
+    if (!safeAssetName || !isPathInside(this.downloadDir, dest)) {
+      throw new Error('安装包文件名无效');
+    }
     this.patch({
       status: 'downloading',
       filePath: '',
@@ -326,12 +392,12 @@ class Updater extends EventEmitter {
     if (sumsAsset) {
       try {
         const text = await this.requestText(assetUrl(this.repo, tag, sumsAsset.name), this.proxy);
-        expected = parseChecksums(text).get(asset.name) || '';
+        expected = parseChecksums(text).get(asset.name) || parseChecksums(text).get(safeAssetName) || '';
       } catch {}
     }
 
     let cached = false;
-    if (fileSize(dest) >= 0) {
+    if (fileSize(dest) > 0) {
       if (expected) cached = (await hashFile(dest)) === expected;
       else cached = Number(asset.size) ? fileSize(dest) === Number(asset.size) : true;
     }
@@ -344,14 +410,17 @@ class Updater extends EventEmitter {
         const percent = totalBytes ? Math.min(99, Math.round((received / totalBytes) * 100)) : 0;
         const now = Date.now();
         const elapsed = (now - lastAt) / 1000;
-        if (elapsed >= 0.8) {
-          this.patch({ speed: Math.max(0, Math.round((received - lastBytes) / elapsed)) });
+        const shouldUpdateSpeed = elapsed >= 0.8;
+        const shouldUpdatePercent = percent !== lastPercent;
+        if (!shouldUpdateSpeed && !shouldUpdatePercent) return;
+        const update = { downloadedBytes: received, totalBytes, progress: percent };
+        if (shouldUpdateSpeed) {
+          update.speed = Math.max(0, Math.round((received - lastBytes) / elapsed));
           lastAt = now;
           lastBytes = received;
         }
-        if (percent === lastPercent) return;
         lastPercent = percent;
-        this.patch({ downloadedBytes: received, totalBytes, progress: percent });
+        this.patch(update);
       }, this.proxy);
     }
     const finalBytes = fileSize(dest);
@@ -369,14 +438,15 @@ class Updater extends EventEmitter {
       verified = true;
     }
 
-    this.patch({ ...base, status: 'ready', filePath: dest, verified, progress: 100, checkedAt: Date.now() });
-    this.cleanupOldVersions(asset.name);
+    this.patch({ ...base, status: 'ready', filePath: dest, verified, progress: 100, speed: 0, checkedAt: Date.now() });
+    this.cleanupOldVersions(safeAssetName);
   }
 
   cleanupOldVersions(keepName) {
     try {
       for (const name of fs.readdirSync(this.downloadDir)) {
-        if (name === keepName || !INSTALLER_PATTERN.test(name)) continue;
+        if (name === keepName) continue;
+        if (!INSTALLER_PATTERN.test(name) && !name.endsWith('.part')) continue;
         try { fs.rmSync(path.join(this.downloadDir, name), { force: true }); } catch {}
       }
     } catch {}

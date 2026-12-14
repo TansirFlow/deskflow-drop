@@ -30,28 +30,99 @@ class ConfigStore {
     this.dataDir = dataDir;
     this.filePath = path.join(dataDir, 'config.json');
     fs.mkdirSync(dataDir, { recursive: true });
-    this.config = this.load();
-    fs.mkdirSync(this.config.receiveDir, { recursive: true });
+    const { config, needsSave } = this.load();
+    this.config = config;
+    const fallbackReceiveDir = path.join(os.homedir(), 'Downloads', 'DeskFlow Drop');
+    try {
+      fs.mkdirSync(this.config.receiveDir, { recursive: true });
+    } catch {
+      this.config.receiveDir = fallbackReceiveDir;
+      fs.mkdirSync(this.config.receiveDir, { recursive: true });
+      this.persist();
+      return;
+    }
+    if (needsSave) this.persist();
   }
 
   load() {
+    const defaults = defaultConfig(this.dataDir);
     try {
       const saved = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-      return { ...defaultConfig(this.dataDir), ...saved };
+      if (!saved || typeof saved !== 'object' || Array.isArray(saved)) {
+        throw Object.assign(new Error('Invalid config shape'), { code: 'EINVAL' });
+      }
+      const merged = { ...defaults, ...saved };
+      let repaired = !saved.peerId || !saved.pairingCode;
+      if (typeof merged.peerId !== 'string' || !merged.peerId.trim()) {
+        merged.peerId = defaults.peerId;
+        repaired = true;
+      }
+      if (typeof merged.pairingCode !== 'string' || !/^[A-F0-9]{20}$/i.test(merged.pairingCode.trim())) {
+        merged.pairingCode = defaults.pairingCode;
+        repaired = true;
+      } else if (merged.pairingCode !== merged.pairingCode.trim().toUpperCase()) {
+        merged.pairingCode = merged.pairingCode.trim().toUpperCase();
+        repaired = true;
+      }
+      if (typeof merged.receiveDir !== 'string' || !merged.receiveDir.trim()) {
+        merged.receiveDir = defaults.receiveDir;
+        repaired = true;
+      }
+      if (!Number.isInteger(merged.httpPort) || merged.httpPort < 0 || merged.httpPort > 65535) {
+        merged.httpPort = defaults.httpPort;
+        repaired = true;
+      }
+      if (!Number.isInteger(merged.udpPort) || merged.udpPort < 0 || merged.udpPort > 65535) {
+        merged.udpPort = defaults.udpPort;
+        repaired = true;
+      }
+      if (!Array.isArray(merged.sshHosts)) {
+        merged.sshHosts = [];
+        repaired = true;
+      }
+      if (!Array.isArray(merged.sshForwards)) {
+        merged.sshForwards = [];
+        repaired = true;
+      }
+      if (typeof merged.notes !== 'string') {
+        merged.notes = '';
+        repaired = true;
+      }
+      if (typeof merged.updateProxy !== 'string') {
+        merged.updateProxy = '';
+        repaired = true;
+      }
+      return { config: merged, needsSave: repaired };
     } catch (error) {
       if (error.code !== 'ENOENT') {
         const backup = `${this.filePath}.broken-${Date.now()}`;
         try { fs.renameSync(this.filePath, backup); } catch {}
       }
-      return defaultConfig(this.dataDir);
+      return { config: defaults, needsSave: true };
+    }
+  }
+
+  persist() {
+    const temporary = `${this.filePath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    const serialized = JSON.stringify(this.config, null, 2);
+    try {
+      fs.writeFileSync(temporary, serialized, { mode: 0o600 });
+      try {
+        fs.renameSync(temporary, this.filePath);
+      } catch (error) {
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
+        fs.writeFileSync(this.filePath, serialized, { mode: 0o600 });
+        try { fs.rmSync(temporary, { force: true }); } catch {}
+      }
+    } catch (error) {
+      try { fs.rmSync(temporary, { force: true }); } catch {}
+      throw error;
     }
   }
 
   update(patch) {
     this.config = { ...this.config, ...patch };
-    const temporary = `${this.filePath}.tmp`;
-    fs.writeFileSync(temporary, JSON.stringify(this.config, null, 2), { mode: 0o600 });
-    fs.renameSync(temporary, this.filePath);
+    this.persist();
     return this.config;
   }
 

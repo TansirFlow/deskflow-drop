@@ -118,11 +118,17 @@ class SshManager extends EventEmitter {
     const jump = parseJumpSpec(host.jump);
     let changedRole = '';
     if (info.changedHost) {
-      const changed = normalizeKnownHostKey(info.changedHost);
-      if (jump && changed.host === stripped(jump.host) && changed.port === jump.port) changedRole = 'jump';
-      else if (changed.host === stripped(host.host) && changed.port === Number(host.port)) changedRole = 'target';
-      else if (jump && changed.host === stripped(jump.host)) changedRole = 'jump';
-      else if (changed.host === stripped(host.host)) changedRole = 'target';
+      const entries = String(info.changedHost).split(',').map((token) => normalizeKnownHostKey(token));
+      for (const changed of entries) {
+        if (jump && changed.host === stripped(jump.host) && changed.port === jump.port) { changedRole = 'jump'; break; }
+        if (changed.host === stripped(host.host) && changed.port === Number(host.port)) { changedRole = 'target'; break; }
+      }
+      if (!changedRole) {
+        for (const changed of entries) {
+          if (jump && changed.host === stripped(jump.host)) { changedRole = 'jump'; break; }
+          if (changed.host === stripped(host.host)) { changedRole = 'target'; break; }
+        }
+      }
     }
     return { ...info, changedRole };
   }
@@ -171,8 +177,12 @@ class SshManager extends EventEmitter {
     const host = this.hosts.find((item) => item.id === hostId);
     if (!host) throw new Error('主机不存在');
     this.disconnect(hostId);
-    this.removeKnownHostEntries(host, { quiet: true });
     const hosts = this.hosts.filter((item) => item.id !== hostId);
+    const keepKeys = new Set();
+    for (const remaining of hosts) {
+      for (const key of sshKnownHostKeys(remaining)) keepKeys.add(key.toLowerCase());
+    }
+    this.removeKnownHostEntries(host, { quiet: true, keepKeys });
     const forwards = this.forwardsList.filter((rule) => rule.hostId !== hostId);
     this.store.update({ sshHosts: hosts, sshForwards: forwards });
     this.emitUpdate('config');
@@ -224,6 +234,8 @@ class SshManager extends EventEmitter {
     conn.buffer = '';
     conn.block = [];
     conn.stderr = '';
+    conn.lastCpu = null;
+    conn.connectedAt = null;
     conn.failureHandled = false;
     conn.errorInfo = null;
     conn.error = conn.attempt ? `连接中断，正在重连（第 ${conn.attempt} 次）…` : '';
@@ -235,32 +247,38 @@ class SshManager extends EventEmitter {
         stdio: ['ignore', 'pipe', 'pipe']
       });
     } catch (error) {
-      this.failConnection(conn, error.message);
+      this.failConnection(conn, error.message, error.message);
       return;
     }
     conn.child = child;
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
-    child.stdout.on('data', (chunk) => this.consumeOutput(conn, chunk));
+    child.stdout.on('data', (chunk) => {
+      if (conn.child !== child) return;
+      this.consumeOutput(conn, chunk);
+    });
     child.stderr.on('data', (chunk) => {
+      if (conn.child !== child) return;
       conn.stderr = `${conn.stderr}${chunk}`.slice(-LOG_LIMIT);
     });
     child.once('error', (error) => {
-      if (conn.intentional || this.stopped) return;
-      this.failConnection(conn, this.describeError(`${error.message} ${conn.stderr}`));
+      if (conn.child !== child || conn.intentional || this.stopped) return;
+      const raw = `${error.message} ${conn.stderr}`;
+      this.failConnection(conn, this.describeError(raw), raw);
     });
     child.once('close', (code, signal) => {
+      if (conn.child !== child) return;
       clearTimeout(conn.firstFrameTimer);
-      if (conn.child === child) conn.child = null;
+      conn.child = null;
       if (conn.intentional || this.stopped) return;
       const stderr = conn.stderr;
       conn.errorInfo = this.hostKeyInfo(stderr);
-      this.failConnection(conn, this.describeError(stderr || `ssh 已退出（${code ?? signal}）`));
+      this.failConnection(conn, this.describeError(stderr || `ssh 已退出（${code ?? signal}）`), stderr);
     });
     conn.firstFrameTimer = setTimeout(() => {
-      if (conn.metrics || !conn.child) return;
-      this.failConnection(conn, '连接超时：15 秒内没有收到远端指标');
-      this.killChild(conn.child);
+      if (conn.child !== child || conn.metrics) return;
+      this.failConnection(conn, '连接超时：15 秒内没有收到远端指标', '');
+      this.killChild(child);
     }, FIRST_FRAME_TIMEOUT);
     conn.firstFrameTimer.unref?.();
   }
@@ -299,17 +317,19 @@ class SshManager extends EventEmitter {
     }
   }
 
-  failConnection(conn, message) {
+  failConnection(conn, message, rawError = '') {
     if (conn.intentional || this.stopped || conn.failureHandled) return;
     conn.failureHandled = true;
     clearTimeout(conn.firstFrameTimer);
     conn.status = 'error';
     conn.error = message;
     conn.metrics = null;
+    conn.lastCpu = null;
+    conn.connectedAt = null;
     conn.wasOnline = false;
     this.emitUpdate('status', conn.hostId);
 
-    if (this.isFatalError(message)) return;
+    if (conn.errorInfo?.type === 'hostkey' || this.isFatalError(rawError || message)) return;
     conn.attempt += 1;
     const delay = RETRY_DELAYS[Math.min(conn.attempt - 1, RETRY_DELAYS.length - 1)];
     conn.retryTimer = setTimeout(() => {
@@ -397,23 +417,33 @@ class SshManager extends EventEmitter {
   }
 
   async testHost(input) {
+    if (!this.available) throw new Error('未找到 ssh 命令，请先安装 OpenSSH 客户端');
     const host = validateHostInput(input);
     return new Promise((resolve, reject) => {
+      let settled = false;
+      const done = (error, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve(value);
+      };
       let child;
+      let timer = null;
       try {
         child = spawn(this.sshBinary, buildTestArgs(host, this.knownHostsPath), {
           windowsHide: true,
           stdio: ['ignore', 'pipe', 'pipe']
         });
       } catch (error) {
-        reject(new Error(error.code === 'ENOENT' ? '未找到 ssh 命令' : error.message));
+        done(new Error(error.code === 'ENOENT' ? '未找到 ssh 命令' : error.message));
         return;
       }
       let stdout = '';
       let stderr = '';
-      const timer = setTimeout(() => {
+      timer = setTimeout(() => {
         this.killChild(child);
-        reject(new Error('连接超时，请检查网络、端口和私钥'));
+        done(new Error('连接超时，请检查网络、端口和私钥'));
       }, 15000);
       timer.unref?.();
       child.stdout.setEncoding('utf8');
@@ -421,15 +451,13 @@ class SshManager extends EventEmitter {
       child.stdout.on('data', (chunk) => { stdout = `${stdout}${chunk}`.slice(-LOG_LIMIT); });
       child.stderr.on('data', (chunk) => { stderr = `${stderr}${chunk}`.slice(-LOG_LIMIT); });
       child.once('error', (error) => {
-        clearTimeout(timer);
-        reject(new Error(error.code === 'ENOENT' ? '未找到 ssh 命令' : error.message));
+        done(new Error(error.code === 'ENOENT' ? '未找到 ssh 命令' : error.message));
       });
       child.once('close', (code) => {
-        clearTimeout(timer);
         if (code === 0 && stdout.includes('DFD_OK')) {
-          resolve({ ok: true, output: stdout.trim() });
+          done(null, { ok: true, output: stdout.trim() });
         } else {
-          reject(new Error(this.describeError(stderr || stdout) || `SSH 退出码 ${code}`));
+          done(new Error(this.describeError(stderr || stdout) || `SSH 退出码 ${code}`));
         }
       });
     });
@@ -505,22 +533,29 @@ class SshManager extends EventEmitter {
     state.child = child;
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk) => {
+      if (state.child !== child) return;
       state.stderr = `${state.stderr}${chunk}`.slice(-LOG_LIMIT);
     });
     child.once('error', (error) => {
+      if (state.child !== child) return;
+      clearTimeout(state.startTimer);
+      state.child = null;
+      if (state.intentional || this.stopped) return;
       state.status = 'error';
       state.error = error.message;
       this.emitUpdate('status', rule.hostId);
     });
     child.once('close', (code, signal) => {
+      if (state.child !== child) return;
       clearTimeout(state.startTimer);
+      state.child = null;
       if (state.intentional || this.stopped) return;
       state.status = 'error';
       state.error = this.describeForwardError(state.stderr) || `SSH 转发已退出（${code ?? signal}）`;
       this.emitUpdate('status', rule.hostId);
     });
     state.startTimer = setTimeout(() => {
-      if (state.child && state.status === 'starting') {
+      if (state.child === child && state.status === 'starting') {
         state.status = 'running';
         this.emitUpdate('status', rule.hostId);
       }
@@ -579,13 +614,21 @@ class SshManager extends EventEmitter {
   resetKnownHost(hostId) {
     const host = this.hosts.find((item) => item.id === hostId);
     if (!host) throw new Error('主机不存在');
+    const changedHost = this.connections.get(hostId)?.errorInfo?.changedHost || '';
+    const extraKeys = changedHost ? String(changedHost).split(',').map((item) => item.trim()).filter(Boolean) : [];
     this.disconnect(hostId);
-    this.removeKnownHostEntries(host, { quiet: false });
+    this.removeKnownHostEntries(host, { quiet: false, extraKeys });
     return true;
   }
 
   removeKnownHostEntries(host, options = {}) {
-    const keys = new Set(sshKnownHostKeys(host));
+    const keepKeys = options.keepKeys instanceof Set ? options.keepKeys : new Set();
+    const keys = new Set();
+    for (const key of [...sshKnownHostKeys(host), ...(options.extraKeys || [])]) {
+      const lower = String(key || '').trim().toLowerCase();
+      if (lower && !keepKeys.has(lower)) keys.add(lower);
+    }
+    if (!keys.size) return;
     let content = '';
     try {
       content = fs.readFileSync(this.knownHostsPath, 'utf8');
@@ -596,11 +639,28 @@ class SshManager extends EventEmitter {
     }
     const lines = content.split(/\r?\n/);
     const kept = lines.filter((line) => {
-      const key = line.trim().split(/\s+/)[0];
-      return !keys.has(key);
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith('#')) return true;
+      const firstField = trimmed.split(/\s+/)[0] || '';
+      const tokens = firstField.split(',').map((token) => token.trim().toLowerCase());
+      return !tokens.some((token) => keys.has(token));
     });
     if (kept.length === lines.length) return;
-    fs.writeFileSync(this.knownHostsPath, kept.join('\n'), { mode: 0o600 });
+    const temporary = `${this.knownHostsPath}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+    const serialized = kept.join('\n');
+    try {
+      fs.writeFileSync(temporary, serialized, { mode: 0o600 });
+      try {
+        fs.renameSync(temporary, this.knownHostsPath);
+      } catch (error) {
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
+        fs.writeFileSync(this.knownHostsPath, serialized, { mode: 0o600 });
+        try { fs.rmSync(temporary, { force: true }); } catch {}
+      }
+    } catch (error) {
+      try { fs.rmSync(temporary, { force: true }); } catch {}
+      throw error;
+    }
   }
 }
 

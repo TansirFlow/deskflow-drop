@@ -16,6 +16,20 @@ test('safeFilename removes path traversal and Windows-invalid characters', () =>
 test('safeFilename trims unsafe trailing dots and spaces', () => {
   assert.equal(safeFilename('report. '), 'report');
   assert.equal(safeFilename('.hidden'), 'hidden');
+  assert.equal(safeFilename('CON .txt'), '_CON .txt');
+});
+
+test('safeFilename enforces UTF-8 byte length limits for CJK and emoji filenames', () => {
+  const longCjk = `${'中'.repeat(120)}.pdf`;
+  const cleaned = safeFilename(longCjk);
+  assert.ok(Buffer.byteLength(cleaned, 'utf8') <= 180);
+  assert.ok(cleaned.endsWith('.pdf'));
+
+  const longEmoji = `${'🚀'.repeat(80)}.png`;
+  const cleanedEmoji = safeFilename(longEmoji);
+  assert.ok(Buffer.byteLength(cleanedEmoji, 'utf8') <= 180);
+  assert.ok(cleanedEmoji.endsWith('.png'));
+  assert.equal(cleanedEmoji.includes('\uFFFD'), false);
 });
 
 test('isPathInside rejects sibling prefixes and parent traversal', () => {

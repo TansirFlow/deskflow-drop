@@ -2,13 +2,17 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const fsp = require('node:fs/promises');
 const path = require('node:path');
+const crypto = require('node:crypto');
 const {
   validateHostInput,
   validateForwardInput,
   buildMonitorArgs,
   buildForwardArgs,
   parseStat,
+  parseGpu,
   parseMetricsBlock,
   parseJumpSpec,
   sshKnownHostKeys,
@@ -206,4 +210,94 @@ test('decorateHostKeyInfo tells a jump host change from a target change', () => 
   const target = manager.decorateHostKeyInfo(host, { type: 'hostkey', changedHost: 'target.local' });
   assert.equal(target.changedRole, 'target');
   assert.equal(manager.decorateHostKeyInfo(host, null), null);
+  const comma = manager.decorateHostKeyInfo(host, { type: 'hostkey', changedHost: 'target.local,10.0.0.5' });
+  assert.equal(comma.changedRole, 'target');
+});
+
+test('buildForwardArgs brackets IPv6 addresses and parseGpu handles N/A fields', () => {
+  const host = validateHostInput({ host: 'example.com', authType: 'agent' });
+  const ipv6Rule = validateForwardInput({
+    direction: 'local',
+    bindHost: '::1',
+    bindPort: 8888,
+    targetHost: '::1',
+    targetPort: 6006
+  }, 'h');
+  const args = buildForwardArgs(host, ipv6Rule, '/tmp/known_hosts');
+  assert.ok(args.includes('[::1]:8888:[::1]:6006'));
+
+  const gpu = parseGpu('0, NVIDIA A100-SXM4-80GB, [N/A], 1024, 81920, [Not Supported]');
+  assert.equal(gpu.index, 0);
+  assert.equal(gpu.utilization, null);
+  assert.equal(gpu.temperature, null);
+  assert.equal(gpu.memoryUsedBytes, 1024 * 1024 ** 2);
+  assert.equal(gpu.memoryTotalBytes, 81920 * 1024 ** 2);
+});
+
+test('SshManager does not retry fatal errors and preserves shared jump host keys on delete', async (t) => {
+  const root = path.join(__dirname, '..', '.test-tmp', `ssh-${process.pid}-${crypto.randomUUID()}`);
+  await fsp.mkdir(root, { recursive: true });
+  t.after(async () => { await fsp.rm(root, { recursive: true, force: true }); });
+
+  const fakeSsh = path.join(root, 'fake-ssh');
+  await fsp.writeFile(fakeSsh, [
+    '#!/bin/sh',
+    'case "$*" in',
+    '  *"-V"*) exit 0 ;;',
+    '  *badkey.local*)',
+    '    echo "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@" >&2',
+    '    echo "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @" >&2',
+    '    echo "SHA256:TestKeyFingerprint1234567890." >&2',
+    '    echo "Host key verification failed." >&2',
+    '    exit 255 ;;',
+    '  *denied.local*)',
+    '    echo "Permission denied (publickey)." >&2',
+    '    exit 255 ;;',
+    'esac',
+    'exit 0'
+  ].join('\n'), { mode: 0o755 });
+
+  const knownHostsPath = path.join(root, 'ssh_known_hosts');
+  await fsp.writeFile(knownHostsPath, [
+    'target-a.local,10.0.0.1 ssh-ed25519 AAAA1',
+    'target-b.local ssh-ed25519 AAAA2',
+    '[bastion.local]:2222 ssh-ed25519 AAAABASTION'
+  ].join('\n'), 'utf8');
+
+  const config = { sshHosts: [], sshForwards: [] };
+  const store = { dataDir: root, config, update(patch) { Object.assign(config, patch); return config; } };
+  const manager = new SshManager(store, { sshBinary: fakeSsh, knownHostsPath });
+  t.after(() => manager.stopAll());
+  await manager.start();
+  assert.equal(manager.available, true);
+
+  const badKeyHost = manager.saveHost({ host: 'badkey.local', authType: 'agent' });
+  const deniedHost = manager.saveHost({ host: 'denied.local', authType: 'agent' });
+
+  const waitError = (hostId) => new Promise((resolve) => {
+    const onUpdate = (payload) => {
+      const h = payload.hosts.find((item) => item.id === hostId);
+      if (h?.status === 'error') {
+        manager.off('update', onUpdate);
+        resolve(h);
+      }
+    };
+    manager.on('update', onUpdate);
+    manager.connect(hostId);
+  });
+
+  const badState = await waitError(badKeyHost.id);
+  assert.equal(badState.errorInfo?.type, 'hostkey');
+  assert.equal(manager.connections.get(badKeyHost.id).retryTimer, null, 'hostkey error must never auto-retry');
+
+  await waitError(deniedHost.id);
+  assert.equal(manager.connections.get(deniedHost.id).retryTimer, null, 'permission denied error must never auto-retry');
+
+  // Test shared jump host key retention on deleteHost
+  const hostA = manager.saveHost({ host: 'target-a.local', authType: 'agent', jump: 'bastion.local:2222' });
+  manager.saveHost({ host: 'target-b.local', authType: 'agent', jump: 'bastion.local:2222' });
+  manager.deleteHost(hostA.id);
+  const remainingKnownHosts = fs.readFileSync(knownHostsPath, 'utf8');
+  assert.equal(remainingKnownHosts.includes('target-a.local'), false, 'deleted target host entry (comma-separated) should be removed');
+  assert.equal(remainingKnownHosts.includes('[bastion.local]:2222'), true, 'shared jump host entry must be preserved');
 });

@@ -18,6 +18,7 @@ const els = {
   manualHost: $('#manualHost'),
   manualPort: $('#manualPort'),
   dropzone: $('#dropzone'),
+  dragTitle: $('#dragTitle'),
   dragTarget: $('#dragTarget'),
   localName: $('#localName'),
   remoteName: $('#remoteName'),
@@ -138,10 +139,19 @@ let sshEditingId = '';
 let sshForwardEditingId = '';
 let sshHostKeySelectedId = '';
 let lastUpdateStatus = '';
+let lastUpdateSignature = '';
+let lastSyncedProxy = null;
+let manualUpdateCheck = false;
+let initialStateLoaded = false;
 let notesSaveTimer = null;
 let notesLoaded = false;
+let notesDirty = false;
+let notesPendingSave = false;
 const hostKeyPrompted = new Map();
 const previousStatuses = new Map();
+const transferSpeeds = new Map();
+const transferRows = new Map();
+const gpuCards = new Map();
 
 const platformNames = { darwin: 'macOS', win32: 'Windows', linux: 'Linux', unknown: '局域网设备' };
 
@@ -205,12 +215,14 @@ function setConnectionUi() {
   els.remoteName.textContent = connected ? `${peerName} · ${platformNames[state.connectedPeer.platform] || '局域网设备'}` : state.connecting ? '正在建立连接' : '等待连接';
   els.remoteAction.textContent = connected ? '松开文件，即刻送达' : state.connecting ? '正在验证配对码…' : '先连接另一台电脑';
   els.remoteHint.textContent = connected ? '对方会自动保存到接收位置' : '设备会在局域网内自动出现';
-  els.dragTarget.textContent = connected ? `发送到 ${peerName}` : '连接后即可发送';
+  els.dragTitle.textContent = connected ? '松开，立即发送' : '先连接设备再发送';
+  els.dragTarget.textContent = connected ? `发送到 ${peerName}` : '松开后将弹出设备连接窗口';
   els.receivePath.textContent = state.receiveDir || '尚未设置';
   els.receivePath.title = state.receiveDir || '';
   els.ownPairingCode.textContent = maskCode(state.pairingCode);
   els.connectSubmit.textContent = state.connecting ? '正在连接…' : connected ? '重新连接' : '连接并开始传输';
   els.connectSubmit.disabled = state.connecting;
+  els.connectSubmit.setAttribute('aria-busy', String(state.connecting));
   els.disconnectButton.hidden = !connected;
 }
 
@@ -238,6 +250,7 @@ function renderPeers() {
     radio.name = 'peer';
     radio.value = peer.peerId;
     radio.checked = peer.peerId === selectedPeerId;
+    radio.disabled = manualMode;
     radio.addEventListener('change', () => {
       selectedPeerId = peer.peerId;
       manualMode = false;
@@ -268,9 +281,33 @@ function progressFor(transfer) {
   return Math.max(0, Math.min(100, current / total * 100));
 }
 
+function smoothedSpeed(transfer) {
+  const current = Number(transfer.transferred) || 0;
+  const now = Date.now();
+  const sample = transferSpeeds.get(transfer.id);
+  const startedAt = transfer.transferStartedAt || transfer.startedAt || now;
+  const elapsedTotal = Math.max((now - startedAt) / 1000, 0.1);
+  const avgSpeed = current / elapsedTotal;
+  if (!sample) {
+    transferSpeeds.set(transfer.id, { bytes: current, at: now, ema: avgSpeed });
+    return avgSpeed;
+  }
+  const dt = (now - sample.at) / 1000;
+  if (dt >= 0.25 && current >= sample.bytes) {
+    const instant = (current - sample.bytes) / dt;
+    sample.ema = sample.ema > 0 ? sample.ema * 0.65 + instant * 0.35 : instant;
+    sample.bytes = current;
+    sample.at = now;
+  }
+  return sample.ema > 0 ? sample.ema : avgSpeed;
+}
+
 function transferDetails(transfer) {
   const total = Number(transfer.size) || 0;
   const current = Number(transfer.transferred) || 0;
+  if (transfer.status === 'queued') {
+    return { message: '排队等待发送…', numbers: total ? formatBytes(total) : '' };
+  }
   if (transfer.status === 'complete') {
     return {
       message: transfer.direction === 'received' ? '已接收，可拖到 Finder 或资源管理器' : '已送达对方接收目录',
@@ -280,10 +317,9 @@ function transferDetails(transfer) {
   if (transfer.status === 'failed') {
     return { message: transfer.error || '传输失败', numbers: total ? formatBytes(total) : '' };
   }
-  const elapsed = Math.max((Date.now() - (transfer.startedAt || Date.now())) / 1000, 0.1);
-  const speed = current / elapsed;
+  const speed = smoothedSpeed(transfer);
   const percent = progressFor(transfer);
-  const eta = speed > 0 ? (total - current) / speed : Infinity;
+  const eta = speed > 0 && total > current ? (total - current) / speed : Infinity;
   return {
     message: `${transfer.direction === 'sent' ? '正在发送' : '正在接收'} · ${percent.toFixed(0)}%${formatRemaining(eta) ? ` · ${formatRemaining(eta)}` : ''}`,
     numbers: total ? `${formatBytes(current)} / ${formatBytes(total)} · ${formatRate(speed)}` : formatBytes(current)
@@ -295,6 +331,9 @@ function createTransferRow(transfer) {
   const isReceived = transfer.direction === 'received';
   row.className = `transfer-row${transfer.status === 'failed' ? ' is-failed' : ''}`;
   row.dataset.id = transfer.id;
+  row.dataset.status = transfer.status;
+  row.dataset.direction = transfer.direction;
+  row.dataset.name = transfer.name || '';
   row.draggable = isReceived && transfer.status === 'complete';
 
   const icon = document.createElement('div');
@@ -326,10 +365,11 @@ function createTransferRow(transfer) {
   detail.append(message, numbers);
   main.append(titleRow, detail);
 
+  let fill = null;
   if (['sending', 'receiving'].includes(transfer.status)) {
     const track = document.createElement('div');
     track.className = 'progress-track';
-    const fill = document.createElement('div');
+    fill = document.createElement('div');
     fill.className = 'progress-fill';
     fill.style.width = `${progressFor(transfer)}%`;
     track.append(fill);
@@ -347,14 +387,18 @@ function createTransferRow(transfer) {
     locate.type = 'button';
     locate.className = 'row-button';
     locate.textContent = '定位';
-    locate.addEventListener('click', () => api.reveal(transfer.id));
+    locate.addEventListener('click', () => {
+      api.reveal(transfer.id).catch((error) => toast(error.message, 'error'));
+    });
     actions.append(grip, locate);
-  } else if (transfer.status === 'sending') {
+  } else if (['queued', 'sending', 'receiving'].includes(transfer.status)) {
     const cancel = document.createElement('button');
     cancel.type = 'button';
     cancel.className = 'row-button';
     cancel.textContent = '取消';
-    cancel.addEventListener('click', () => api.cancel(transfer.id));
+    cancel.addEventListener('click', () => {
+      api.cancel(transfer.id).catch((error) => toast(error.message, 'error'));
+    });
     actions.append(cancel);
   } else if (transfer.status === 'complete') {
     const done = document.createElement('span');
@@ -363,49 +407,109 @@ function createTransferRow(transfer) {
     actions.append(done);
   }
   row.append(icon, main, actions);
+  row._refs = { message, numbers, fill };
 
   row.addEventListener('dragstart', (event) => {
     if (!row.draggable) return event.preventDefault();
-    event.dataTransfer.effectAllowed = 'copy';
-    event.dataTransfer.setData('application/x-deskflow-transfer', transfer.id);
+    event.preventDefault();
     const started = api.dragOut([transfer.id]);
-    if (!started) event.preventDefault();
+    if (!started) toast('文件已被移动或删除，无法拖出', 'error');
   });
   return row;
+}
+
+function updateTransferRow(row, transfer) {
+  const info = transferDetails(transfer);
+  const refs = row._refs;
+  if (refs.message.textContent !== info.message) {
+    refs.message.textContent = info.message;
+    refs.message.title = info.message;
+  }
+  if (refs.numbers.textContent !== info.numbers) {
+    refs.numbers.textContent = info.numbers;
+  }
+  if (refs.fill) {
+    refs.fill.style.width = `${progressFor(transfer)}%`;
+  }
 }
 
 function renderTransfers() {
   const transfers = state.transfers.filter((item) => item.status && item.name);
   els.transferCount.textContent = transfers.length ? `${transfers.length} 个文件` : '还没有文件';
-  els.transferList.replaceChildren();
   if (!transfers.length) {
-    const empty = document.createElement('div');
-    empty.className = 'empty-state';
-    empty.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m-4-4 4 4 4-4M5 19h14"></path></svg>';
-    const copy = document.createElement('span');
-    copy.textContent = '发送或接收的文件会出现在这里';
-    empty.append(copy);
-    els.transferList.append(empty);
+    transferRows.clear();
+    if (!els.transferList.querySelector('.empty-state')) {
+      els.transferList.replaceChildren();
+      const empty = document.createElement('div');
+      empty.className = 'empty-state';
+      empty.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m-4-4 4 4 4-4M5 19h14"></path></svg>';
+      const copy = document.createElement('span');
+      copy.textContent = '发送或接收的文件会出现在这里';
+      empty.append(copy);
+      els.transferList.append(empty);
+    }
     return;
   }
-  const fragment = document.createDocumentFragment();
-  for (const transfer of transfers) fragment.append(createTransferRow(transfer));
-  els.transferList.append(fragment);
+  const empty = els.transferList.querySelector('.empty-state');
+  if (empty) empty.remove();
+
+  const seen = new Set();
+  let cursor = els.transferList.firstElementChild;
+  for (const transfer of transfers) {
+    seen.add(transfer.id);
+    let row = transferRows.get(transfer.id);
+    const needsRebuild = !row
+      || row.dataset.status !== transfer.status
+      || row.dataset.direction !== transfer.direction
+      || row.dataset.name !== (transfer.name || '');
+    if (needsRebuild) {
+      const fresh = createTransferRow(transfer);
+      if (row && row.parentNode === els.transferList) {
+        row.replaceWith(fresh);
+        if (cursor === row) cursor = fresh;
+      }
+      row = fresh;
+      transferRows.set(transfer.id, row);
+    } else {
+      updateTransferRow(row, transfer);
+    }
+    if (cursor !== row) {
+      els.transferList.insertBefore(row, cursor);
+    } else {
+      cursor = cursor.nextElementSibling;
+    }
+  }
+  for (const [id, row] of transferRows) {
+    if (!seen.has(id)) {
+      row.remove();
+      transferRows.delete(id);
+    }
+  }
 }
 
 function renderState() {
   setConnectionUi();
   if (els.connectionDialog.open) renderPeers();
   renderTransfers();
+  const activeIds = new Set();
   for (const transfer of state.transfers) {
+    activeIds.add(transfer.id);
     const previous = previousStatuses.get(transfer.id);
-    if (previous && previous !== transfer.status && transfer.status === 'complete') {
+    const shouldToast = (previous && previous !== transfer.status) || (!previous && initialStateLoaded);
+    if (shouldToast && transfer.status === 'complete') {
       toast(transfer.direction === 'received' ? `已接收：${transfer.name}` : `已送达：${transfer.name}`, 'success');
     }
-    if (previous && previous !== transfer.status && transfer.status === 'failed' && transfer.name) {
+    if (shouldToast && transfer.status === 'failed' && transfer.name) {
       toast(`${transfer.name}：${transfer.error || '传输失败'}`, 'error');
     }
+    if (!['sending', 'receiving'].includes(transfer.status)) transferSpeeds.delete(transfer.id);
     previousStatuses.set(transfer.id, transfer.status);
+  }
+  for (const id of previousStatuses.keys()) {
+    if (!activeIds.has(id)) {
+      previousStatuses.delete(id);
+      transferSpeeds.delete(id);
+    }
   }
 }
 
@@ -536,28 +640,65 @@ function updateMetricCards(metrics) {
   if (metrics && !supported) els.sshMetricNote.textContent = '当前仅支持 Linux 主机的 /proc 指标。';
 }
 
+function createGpuCard(gpu) {
+  const item = document.createElement('div');
+  item.className = 'gpu-item';
+  const head = document.createElement('div');
+  head.className = 'gpu-head';
+  const name = document.createElement('strong');
+  const temperature = document.createElement('span');
+  temperature.className = 'gpu-temp';
+  head.append(name, temperature);
+  const utilRow = gpuMetricRow('计算核心', 0, '—', 'gpu');
+  const memRow = gpuMetricRow('显存', 0, '—', 'memory');
+  item.append(head, utilRow.row, memRow.row);
+  item._refs = { name, temperature, utilFill: utilRow.fill, utilValue: utilRow.value, memFill: memRow.fill, memValue: memRow.value };
+  updateGpuCard(item, gpu);
+  return item;
+}
+
+function updateGpuCard(item, gpu) {
+  const refs = item._refs;
+  if (refs.name.textContent !== gpu.name) {
+    refs.name.textContent = gpu.name;
+    refs.name.title = gpu.name;
+  }
+  refs.temperature.textContent = Number.isFinite(gpu.temperature) ? `${gpu.temperature}°C` : '—';
+  const hasUtil = Number.isFinite(gpu.utilization);
+  const utilPercent = hasUtil ? Math.max(0, Math.min(100, gpu.utilization)) : 0;
+  refs.utilFill.style.width = `${utilPercent}%`;
+  const utilText = hasUtil ? `${gpu.utilization.toFixed(0)}%` : '—';
+  refs.utilValue.textContent = utilText;
+  refs.utilValue.title = utilText;
+
+  const hasMem = gpu.memoryTotalBytes > 0;
+  const memPercent = hasMem ? Math.max(0, Math.min(100, gpu.memoryUsedBytes / gpu.memoryTotalBytes * 100)) : 0;
+  refs.memFill.style.width = `${memPercent}%`;
+  const memText = hasMem ? `${formatBytes(gpu.memoryUsedBytes)} / ${formatBytes(gpu.memoryTotalBytes)}` : '—';
+  refs.memValue.textContent = memText;
+  refs.memValue.title = memText;
+}
+
 function renderGpuGrid(gpus) {
-  els.sshGpuGrid.replaceChildren();
+  if (!gpus.length) {
+    gpuCards.clear();
+    els.sshGpuGrid.replaceChildren();
+    return;
+  }
+  const keys = gpus.map((gpu) => String(gpu.index));
+  const sameLayout = keys.length === gpuCards.size && keys.every((key) => gpuCards.has(key));
+  if (!sameLayout) {
+    gpuCards.clear();
+    els.sshGpuGrid.replaceChildren();
+    for (const gpu of gpus) {
+      const card = createGpuCard(gpu);
+      gpuCards.set(String(gpu.index), card);
+      els.sshGpuGrid.append(card);
+    }
+    return;
+  }
   for (const gpu of gpus) {
-    const item = document.createElement('div');
-    item.className = 'gpu-item';
-    const head = document.createElement('div');
-    head.className = 'gpu-head';
-    const name = document.createElement('strong');
-    name.textContent = gpu.name;
-    name.title = gpu.name;
-    const temperature = document.createElement('span');
-    temperature.className = 'gpu-temp';
-    temperature.textContent = `${gpu.temperature}°C`;
-    head.append(name, temperature);
-    const utilization = Number.isFinite(gpu.utilization) ? gpu.utilization : 0;
-    const memoryPercent = gpu.memoryTotalBytes ? gpu.memoryUsedBytes / gpu.memoryTotalBytes * 100 : 0;
-    item.append(
-      head,
-      gpuMetricRow('计算核心', utilization, `${utilization.toFixed(0)}%`, 'gpu'),
-      gpuMetricRow('显存', memoryPercent, `${formatBytes(gpu.memoryUsedBytes)} / ${formatBytes(gpu.memoryTotalBytes)}`, 'memory')
-    );
-    els.sshGpuGrid.append(item);
+    updateGpuCard(gpuCards.get(String(gpu.index)), gpu);
   }
 }
 
@@ -578,7 +719,7 @@ function gpuMetricRow(label, percent, valueText, variant) {
   value.textContent = valueText;
   value.title = valueText;
   row.append(name, track, value);
-  return row;
+  return { row, fill, value };
 }
 
 function renderSshForwards(host) {
@@ -731,7 +872,9 @@ function renderUpdateState() {
     text = info.error || '检查更新失败';
   }
   els.updateStatusText.textContent = text;
-  els.checkUpdatesButton.disabled = status === 'checking';
+  const busy = status === 'checking' || status === 'downloading';
+  els.checkUpdatesButton.disabled = busy;
+  els.checkUpdatesButton.setAttribute('aria-busy', String(busy));
   els.updateProgressTrack.hidden = status !== 'downloading';
   els.updateProgressFill.style.width = `${Math.max(0, Math.min(100, info?.progress || 0))}%`;
   const ready = status === 'ready';
@@ -742,9 +885,10 @@ function renderUpdateState() {
   syncUpdateProxyControls();
 }
 
-function syncUpdateProxyControls() {
+function syncUpdateProxyControls(force = false) {
   const proxy = state.update?.proxy || '';
-  if (document.activeElement === els.updateProxyInput) return;
+  if (!force && (proxy === lastSyncedProxy || document.activeElement === els.updateProxyInput)) return;
+  lastSyncedProxy = proxy;
   if (proxy === 'direct') {
     els.updateProxySelect.value = 'direct';
     els.updateProxyInput.hidden = true;
@@ -766,11 +910,24 @@ function syncUpdateProxyControls() {
 
 function applyUpdate(update) {
   if (!update) return;
+  const signature = JSON.stringify(update);
+  if (signature === lastUpdateSignature) return;
+  lastUpdateSignature = signature;
   state.update = update;
   renderUpdateState();
+  let toastedError = false;
+  if (manualUpdateCheck && update.status !== 'checking') {
+    manualUpdateCheck = false;
+    if (update.status === 'up-to-date') {
+      toast(`已是最新版本 v${update.version || update.currentVersion}`, 'success');
+    } else if (update.status === 'error') {
+      toast(update.error || '检查更新失败', 'error');
+      toastedError = true;
+    }
+  }
   if (update.status !== lastUpdateStatus) {
     if (update.status === 'ready') toast(`新版本 v${update.version} 已下载，可在「使用帮助」中安装`, 'success');
-    if (update.status === 'error' && update.version) toast(update.error || '更新失败', 'error');
+    if (update.status === 'error' && update.version && !toastedError) toast(update.error || '更新失败', 'error');
     lastUpdateStatus = update.status;
   }
 }
@@ -784,25 +941,33 @@ function updateNotesMeta() {
 function loadNotes() {
   if (!api || !api.getNotes) return;
   api.getNotes().then((text) => {
-    if (notesLoaded || document.activeElement === els.notesInput) return;
+    if (notesLoaded || notesDirty) return;
     notesLoaded = true;
     els.notesInput.value = typeof text === 'string' ? text : '';
     updateNotesMeta();
   }).catch(() => {});
 }
 
+async function flushNotesSave() {
+  if (!notesPendingSave || !api?.saveNotes) return;
+  clearTimeout(notesSaveTimer);
+  notesSaveTimer = null;
+  notesPendingSave = false;
+  try {
+    await api.saveNotes(els.notesInput.value);
+    els.notesStatus.textContent = '已保存';
+  } catch (error) {
+    els.notesStatus.textContent = '保存失败';
+    toast(error.message, 'error');
+  }
+}
+
 function queueNotesSave(delay = 500) {
+  notesDirty = true;
+  notesPendingSave = true;
   clearTimeout(notesSaveTimer);
   els.notesStatus.textContent = '保存中…';
-  notesSaveTimer = setTimeout(async () => {
-    try {
-      await api.saveNotes(els.notesInput.value);
-      els.notesStatus.textContent = '已保存';
-    } catch (error) {
-      els.notesStatus.textContent = '保存失败';
-      toast(error.message, 'error');
-    }
-  }, delay);
+  notesSaveTimer = setTimeout(() => { flushNotesSave(); }, delay);
 }
 
 function syncSshAuthUi() {
@@ -889,6 +1054,7 @@ function sshForwardPayload() {
 }
 
 function applySshUpdate(payload) {
+  if (!payload || typeof payload !== 'object') return;
   state.sshAvailable = Boolean(payload.available);
   state.sshHosts = Array.isArray(payload.hosts) ? payload.hosts : [];
   state.sshForwards = Array.isArray(payload.forwards) ? payload.forwards : [];
@@ -903,6 +1069,7 @@ function openConnectionDialog() {
   els.connectionError.textContent = '';
   els.connectionDialog.showModal();
   renderPeers();
+  if (api?.refreshPeers) api.refreshPeers().catch(() => {});
   setTimeout(() => els.remoteCode.focus(), 50);
 }
 
@@ -954,8 +1121,12 @@ function bindEvents() {
   });
   els.sshHostForm.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (els.sshHostSubmit.disabled) return;
     els.sshHostFormError.classList.remove('is-success');
+    els.sshHostFormError.textContent = '';
     const editing = Boolean(sshEditingId);
+    els.sshHostSubmit.disabled = true;
+    els.sshHostSubmit.setAttribute('aria-busy', 'true');
     try {
       const host = await api.saveSshHost(sshHostPayload());
       sshSelectedId = host.id;
@@ -964,11 +1135,15 @@ function bindEvents() {
       renderSsh();
     } catch (error) {
       els.sshHostFormError.textContent = error.message;
+    } finally {
+      els.sshHostSubmit.disabled = false;
+      els.sshHostSubmit.removeAttribute('aria-busy');
     }
   });
   els.sshTestButton.addEventListener('click', async () => {
     const original = els.sshTestButton.textContent;
     els.sshTestButton.disabled = true;
+    els.sshTestButton.setAttribute('aria-busy', 'true');
     els.sshTestButton.textContent = '测试中…';
     els.sshHostFormError.classList.remove('is-success');
     els.sshHostFormError.textContent = '';
@@ -980,6 +1155,7 @@ function bindEvents() {
       els.sshHostFormError.textContent = error.message;
     } finally {
       els.sshTestButton.disabled = false;
+      els.sshTestButton.removeAttribute('aria-busy');
       els.sshTestButton.textContent = original;
     }
   });
@@ -1035,11 +1211,14 @@ function bindEvents() {
     }
   });
   els.checkUpdatesButton.addEventListener('click', async () => {
+    manualUpdateCheck = true;
     try {
       const info = await api.checkUpdates();
       applyUpdate(info);
-      if (info.status === 'up-to-date') toast(`已是最新版本 v${info.version || info.currentVersion}`, 'success');
-    } catch (error) { toast(error.message, 'error'); }
+    } catch (error) {
+      manualUpdateCheck = false;
+      toast(error.message, 'error');
+    }
   });
   els.installUpdateButton.addEventListener('click', async () => {
     try {
@@ -1065,14 +1244,23 @@ function bindEvents() {
     }
     try {
       await api.saveUpdateProxy(value === 'direct' ? 'direct' : '');
+      els.updateProxyInput.hidden = true;
+      els.saveUpdateProxyButton.hidden = true;
+      els.updateProxyHint.hidden = true;
       toast(value === 'direct' ? '下载代理：直连' : '下载代理：跟随系统', 'success');
     } catch (error) {
       toast(error.message, 'error');
     }
   });
   els.saveUpdateProxyButton.addEventListener('click', async () => {
+    const value = els.updateProxyInput.value.trim();
+    if (!value) {
+      toast('请输入代理地址，例如 http://127.0.0.1:10808', 'error');
+      els.updateProxyInput.focus();
+      return;
+    }
     try {
-      await api.saveUpdateProxy(els.updateProxyInput.value.trim());
+      await api.saveUpdateProxy(value);
       toast('代理已保存，下次检查更新生效', 'success');
     } catch (error) {
       toast(error.message, 'error');
@@ -1082,6 +1270,11 @@ function bindEvents() {
     updateNotesMeta();
     queueNotesSave();
   });
+  els.notesInput.addEventListener('blur', () => { flushNotesSave(); });
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) flushNotesSave();
+  });
+  window.addEventListener('beforeunload', () => { flushNotesSave(); });
   els.copyNotesButton.addEventListener('click', async () => {
     if (!els.notesInput.value) return toast('记事本还是空的');
     try {
@@ -1104,7 +1297,11 @@ function bindEvents() {
   }
   els.sshForwardForm.addEventListener('submit', async (event) => {
     event.preventDefault();
+    if (els.sshForwardSubmit.disabled) return;
+    els.sshForwardFormError.textContent = '';
     const editing = Boolean(sshForwardEditingId);
+    els.sshForwardSubmit.disabled = true;
+    els.sshForwardSubmit.setAttribute('aria-busy', 'true');
     try {
       await api.saveSshForward(sshForwardPayload());
       els.sshForwardDialog.close();
@@ -1112,6 +1309,9 @@ function bindEvents() {
       renderSsh();
     } catch (error) {
       els.sshForwardFormError.textContent = error.message;
+    } finally {
+      els.sshForwardSubmit.disabled = false;
+      els.sshForwardSubmit.removeAttribute('aria-busy');
     }
   });
   $('#changeFolderButton').addEventListener('click', async () => {
@@ -1136,29 +1336,46 @@ function bindEvents() {
     });
   }
   els.dropzone.addEventListener('dragenter', (event) => {
+    if (!event.dataTransfer?.types?.includes('Files')) return;
     dragDepth += 1;
-    if (event.dataTransfer.types.includes('Files')) els.dropzone.classList.add('is-dragging');
+    els.dropzone.classList.add('is-dragging');
   });
   els.dropzone.addEventListener('dragover', (event) => {
-    event.dataTransfer.dropEffect = state.connectedPeer ? 'copy' : 'none';
+    if (!event.dataTransfer?.types?.includes('Files')) return;
+    event.dataTransfer.dropEffect = 'copy';
   });
-  els.dropzone.addEventListener('dragleave', () => {
+  els.dropzone.addEventListener('dragleave', (event) => {
+    if (!event.dataTransfer?.types?.includes('Files')) return;
     dragDepth = Math.max(0, dragDepth - 1);
     if (!dragDepth) els.dropzone.classList.remove('is-dragging');
   });
   els.dropzone.addEventListener('drop', (event) => {
     dragDepth = 0;
     els.dropzone.classList.remove('is-dragging');
-    const paths = [...event.dataTransfer.files].map((file) => api.pathForFile(file)).filter(Boolean);
+    const paths = [...(event.dataTransfer?.files || [])].map((file) => api.pathForFile(file)).filter(Boolean);
     sendPaths(paths);
   });
+  window.addEventListener('blur', () => {
+    dragDepth = 0;
+    els.dropzone.classList.remove('is-dragging');
+  });
   window.addEventListener('dragover', (event) => event.preventDefault());
-  window.addEventListener('drop', (event) => event.preventDefault());
+  window.addEventListener('drop', (event) => {
+    event.preventDefault();
+    dragDepth = 0;
+    els.dropzone.classList.remove('is-dragging');
+  });
 
   els.connectionForm.addEventListener('submit', async (event) => {
     event.preventDefault();
     els.connectionError.textContent = '';
     const peerId = manualMode ? '' : selectedPeerId;
+    const manualHost = manualMode ? els.manualHost.value.trim() : '';
+    if (manualMode && !manualHost) {
+      els.connectionError.textContent = '请输入对方的 IP 地址或主机名';
+      els.manualHost.focus();
+      return;
+    }
     if (!manualMode && !peerId) {
       els.connectionError.textContent = '请选择一台设备，或手动填写 IP 地址';
       return;
@@ -1167,7 +1384,7 @@ function bindEvents() {
       const peer = await api.connect({
         peerId,
         code: els.remoteCode.value,
-        manualHost: manualMode ? els.manualHost.value.trim() : '',
+        manualHost,
         manualPort: manualMode ? Number(els.manualPort.value) : undefined
       });
       els.connectionDialog.close();
@@ -1206,7 +1423,11 @@ function bindEvents() {
       toast('无法访问剪贴板，请手动选择配对码复制', 'error');
     }
   });
-  $('#helpButton').addEventListener('click', () => $('#helpDialog').showModal());
+  $('#helpButton').addEventListener('click', () => {
+    syncUpdateProxyControls(true);
+    $('#helpDialog').showModal();
+  });
+  $('#helpDialog').addEventListener('close', () => syncUpdateProxyControls(true));
   document.querySelectorAll('[data-close]').forEach((button) => {
     button.addEventListener('click', () => document.getElementById(button.dataset.close).close());
   });
@@ -1233,6 +1454,7 @@ async function start() {
     document.body.dataset.platform = state.info.platform;
     selectedPeerId = state.connectedPeer?.peerId || '';
     renderState();
+    initialStateLoaded = true;
     renderUpdateState();
     if (state.update) applyUpdate(state.update);
     if (document.body.dataset.page === 'ssh') renderSsh();

@@ -2,10 +2,12 @@
 
 const { app, BrowserWindow, ipcMain, dialog, shell, Tray, Menu, nativeImage } = require('electron');
 const fs = require('node:fs/promises');
+const fsSync = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { spawn } = require('node:child_process');
+const { pathToFileURL } = require('node:url');
 const { ConfigStore } = require('./config');
 const { NetworkService } = require('./network');
 const { SshManager } = require('./ssh');
@@ -16,7 +18,9 @@ app.setPath('userData', DATA_DIR);
 
 let window;
 let tray = null;
+let dragIcon = null;
 let quitting = false;
+let closePromptOpen = false;
 let trayHintShown = false;
 let store;
 let network;
@@ -25,6 +29,9 @@ let updater;
 let connectedPeer = null;
 let connecting = false;
 const transfers = new Map();
+const sendQueue = [];
+let drainingQueue = false;
+const MAX_STORED_TRANSFERS = 200;
 
 function snapshot() {
   return {
@@ -34,7 +41,7 @@ function snapshot() {
     peers: network?.peerList || [],
     connectedPeer,
     connecting,
-    transfers: [...transfers.values()].sort((a, b) => b.startedAt - a.startedAt).slice(0, 60),
+    transfers: [...transfers.values()].sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0)).slice(0, 60),
     appVersion: app.getVersion(),
     update: updater?.snapshot() || null,
     sshAvailable: ssh?.available || false,
@@ -47,13 +54,63 @@ function pushState() {
   if (window && !window.isDestroyed()) window.webContents.send('state', snapshot());
 }
 
+function getDragIcon() {
+  if (dragIcon) return dragIcon;
+  const iconPath = path.join(__dirname, '..', 'build', 'icon.png');
+  const image = nativeImage.createFromPath(iconPath);
+  dragIcon = image.isEmpty() ? image : image.resize({ width: 32, height: 32 });
+  return dragIcon;
+}
+
+function pruneTransfers() {
+  if (transfers.size <= MAX_STORED_TRANSFERS) return;
+  const entries = [...transfers.entries()].sort((a, b) => (b[1].startedAt || 0) - (a[1].startedAt || 0));
+  const keep = new Set();
+  for (const [id, item] of entries) {
+    if (['queued', 'sending', 'receiving'].includes(item.status) || keep.size < MAX_STORED_TRANSFERS) {
+      keep.add(id);
+    }
+  }
+  for (const id of transfers.keys()) {
+    if (!keep.has(id)) transfers.delete(id);
+  }
+}
+
 function upsertTransfer(update) {
   const previous = transfers.get(update.id) || {};
-  const next = { ...previous, ...update };
-  if (update.direction === 'received') next.savedPath = update.savedPath || previous.savedPath;
-  if (update.direction === 'sent') delete next.savedPath;
+  const next = {
+    ...previous,
+    ...update,
+    startedAt: previous.startedAt || update.startedAt || Date.now()
+  };
+  if (update.transferStartedAt) next.transferStartedAt = update.transferStartedAt;
+  if (next.direction === 'received') next.savedPath = update.savedPath || previous.savedPath;
+  if (next.direction === 'sent') delete next.savedPath;
   transfers.set(update.id, next);
+  pruneTransfers();
   pushState();
+}
+
+async function drainSendQueue() {
+  if (drainingQueue) return;
+  drainingQueue = true;
+  try {
+    while (sendQueue.length > 0 && !quitting) {
+      const item = sendQueue.shift();
+      if (!item || item.cancelled) continue;
+      if (!connectedPeer || connectedPeer.peerId !== item.peer.peerId) {
+        upsertTransfer({ id: item.id, direction: 'sent', name: item.name, size: item.size, status: 'failed', error: '连接已断开' });
+        continue;
+      }
+      try {
+        await network.sendOne(item.peer, item.file, { id: item.id, startedAt: item.startedAt });
+      } catch {
+        // sendOne already emitted 'failed' for this transfer; continue with remaining queued files.
+      }
+    }
+  } finally {
+    drainingQueue = false;
+  }
 }
 
 function createWindow() {
@@ -80,29 +137,40 @@ function createWindow() {
     if (/^https?:\/\//.test(url)) shell.openExternal(url);
     return { action: 'deny' };
   });
+  const indexFileUrl = pathToFileURL(path.join(__dirname, '..', 'renderer', 'index.html')).href;
+  window.webContents.on('will-navigate', (event, url) => {
+    if (url !== indexFileUrl) event.preventDefault();
+  });
   window.once('ready-to-show', () => window.show());
   window.on('closed', () => { window = null; });
   window.on('minimize', () => { if (!quitting) hideToTray(); });
   window.on('close', async (event) => {
     if (quitting) return;
     event.preventDefault();
-    const active = [...transfers.values()].some((item) => item.status === 'sending' || item.status === 'receiving');
+    const active = [...transfers.values()].some((item) => ['queued', 'sending', 'receiving'].includes(item.status));
     if (!active) {
       hideToTray();
       return;
     }
-    const answer = await dialog.showMessageBox(window, {
-      type: 'warning',
-      buttons: ['继续传输', '仍然退出'],
-      defaultId: 0,
-      cancelId: 0,
-      message: '还有文件正在传输',
-      detail: '现在退出会中断传输。未接收完整的临时文件会自动清理。'
-    });
-    if (answer.response === 1) {
-      transfers.clear();
-      quitting = true;
-      app.quit();
+    if (closePromptOpen) return;
+    closePromptOpen = true;
+    try {
+      const answer = await dialog.showMessageBox(window, {
+        type: 'warning',
+        buttons: ['继续传输', '仍然退出'],
+        defaultId: 0,
+        cancelId: 0,
+        message: '还有文件正在传输',
+        detail: '现在退出会中断传输。未接收完整的临时文件会自动清理。'
+      });
+      if (answer.response === 1) {
+        sendQueue.length = 0;
+        transfers.clear();
+        quitting = true;
+        app.quit();
+      }
+    } finally {
+      closePromptOpen = false;
     }
   });
   window.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
@@ -161,6 +229,11 @@ function createTray() {
 async function installUpdate() {
   const info = updater?.snapshot();
   if (!info || info.status !== 'ready' || !info.filePath) throw new Error('没有已下载的更新');
+  try {
+    await fs.access(info.filePath);
+  } catch {
+    throw new Error('安装包文件不存在，请重新检查更新');
+  }
   if (process.platform === 'win32') {
     // Wait for this process to exit, then run the NSIS installer silently; it relaunches the app.
     const script = buildWindowsInstallScript(process.pid, info.filePath);
@@ -192,36 +265,47 @@ function registerIpc() {
   });
   ipcMain.handle('app:close', () => window?.close());
   ipcMain.handle('peers:refresh', () => {
-    network.emit('peers', network.peerList);
-    return network.peerList;
+    const peers = network.discover();
+    pushState();
+    return peers;
   });
   ipcMain.handle('connection:connect', async (_event, payload) => {
     if (connecting) throw new Error('正在连接，请稍候');
     const peers = network.peerList;
-    let peer = peers.find((item) => item.peerId === payload?.peerId);
+    let peer = peers.find((item) => item.peerId === payload?.peerId)
+      || (connectedPeer && connectedPeer.peerId === payload?.peerId ? connectedPeer : null);
     if (!peer && payload?.manualHost) {
+      const host = String(payload.manualHost).trim();
       const port = Number(payload.manualPort || store.config.httpPort);
+      if (!host) throw new Error('请输入对方的 IP 地址或主机名');
       if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('端口必须是 1–65535');
-      peer = { peerId: `manual-${payload.manualHost}`, name: payload.manualHost, host: payload.manualHost, port, platform: 'unknown' };
+      peer = { peerId: `manual-${host}`, name: host, host, port, platform: 'unknown' };
     }
     if (!peer) throw new Error('没有找到这台设备，请手动填写 IP 地址');
-    connecting = true;
-    pushState();
+    const previousPeer = connectedPeer;
     try {
-      connectedPeer = await network.connect(peer, payload?.code);
-      connecting = false;
-      pushState();
-      return connectedPeer;
+      const nextPeer = await network.connect(peer, payload?.code);
+      return nextPeer;
     } catch (error) {
-      connecting = false;
-      connectedPeer = null;
-      pushState();
+      if (previousPeer && previousPeer.peerId !== peer.peerId && store.config.pairing?.peerId === previousPeer.peerId) {
+        connectedPeer = previousPeer;
+        pushState();
+      } else if (previousPeer && previousPeer.peerId === peer.peerId) {
+        connectedPeer = null;
+        pushState();
+      }
       throw error;
     }
   });
   ipcMain.handle('connection:disconnect', () => {
     connectedPeer = null;
     connecting = false;
+    network.cancelAllUploads('连接已断开');
+    for (const item of sendQueue) {
+      item.cancelled = true;
+      upsertTransfer({ id: item.id, status: 'failed', error: '连接已断开' });
+    }
+    sendQueue.length = 0;
     store.update({ pairing: null });
     pushState();
   });
@@ -240,39 +324,60 @@ function registerIpc() {
     if (result.canceled || !result.filePaths[0]) return null;
     const receiveDir = result.filePaths[0];
     await fs.mkdir(receiveDir, { recursive: true });
-    await fs.access(receiveDir, fs.constants.W_OK);
+    await fs.access(receiveDir, fsSync.constants.W_OK);
     store.update({ receiveDir });
     pushState();
     return receiveDir;
   });
-  ipcMain.handle('folder:reveal', async (_event, filePath) => {
-    const transfer = transfers.get(filePath);
-    if (!transfer?.savedPath) return;
+  ipcMain.handle('folder:reveal', async (_event, transferId) => {
+    const transfer = transfers.get(transferId);
+    if (!transfer?.savedPath) return false;
+    if (!fsSync.existsSync(transfer.savedPath)) {
+      throw new Error('文件已被移动或删除');
+    }
     shell.showItemInFolder(transfer.savedPath);
+    return true;
   });
   ipcMain.handle('files:send', async (_event, paths) => {
     if (!Array.isArray(paths) || !paths.length || paths.some((item) => typeof item !== 'string')) {
       throw new Error('没有收到可发送的文件');
     }
-    if (!connectedPeer) throw new Error('请先连接另一台电脑');
+    if (!connectedPeer || !store.config.pairing?.code) throw new Error('请先连接另一台电脑');
+    const peerSnapshot = { ...connectedPeer, code: store.config.pairing.code };
     const accepted = [];
     for (const file of paths) {
       try {
         const stats = await fs.stat(file);
         if (!stats.isFile()) continue;
-        accepted.push(file);
+        accepted.push({ file, size: stats.size });
       } catch {}
     }
     if (!accepted.length) throw new Error('文件夹请先在本地压缩后再发送');
-    network.sendFiles(connectedPeer, accepted).catch(() => {});
+    const baseTime = Date.now();
+    accepted.forEach(({ file, size }, index) => {
+      const id = crypto.randomUUID();
+      const name = path.basename(file);
+      const startedAt = baseTime + index;
+      const entry = { id, peer: peerSnapshot, file, name, size, startedAt, cancelled: false };
+      sendQueue.push(entry);
+      upsertTransfer({ id, direction: 'sent', name, size, transferred: 0, startedAt, status: 'queued' });
+    });
+    drainSendQueue().catch(() => {});
     return accepted.length;
   });
   ipcMain.handle('transfer:cancel', (_event, id) => {
     const transfer = transfers.get(id);
-    if (transfer?.status === 'sending') {
+    if (transfer?.status === 'queued') {
+      const idx = sendQueue.findIndex((item) => item.id === id);
+      if (idx >= 0) {
+        sendQueue[idx].cancelled = true;
+        sendQueue.splice(idx, 1);
+      }
+      upsertTransfer({ id, status: 'failed', error: '已取消发送' });
+    } else if (transfer?.status === 'sending') {
       if (!network.cancelUpload(id)) upsertTransfer({ id, status: 'failed', error: '已取消发送' });
     } else if (transfer?.status === 'receiving') {
-      upsertTransfer({ id, status: 'failed', error: '接收不能单独取消，请关闭发送端连接' });
+      if (!network.cancelDownload(id)) upsertTransfer({ id, status: 'failed', error: '已取消接收' });
     }
   });
   ipcMain.handle('ssh:host:save', (_event, payload) => ssh.saveHost(payload));
@@ -306,7 +411,7 @@ function registerIpc() {
   });
   ipcMain.handle('update:install', () => installUpdate());
   ipcMain.handle('update:proxy:save', (_event, value) => {
-    const text = String(value ?? '').trim();
+    const text = String(value ?? '').trim().replace(/\/+$/, '');
     normalizeProxy(text);
     store.update({ updateProxy: text });
     updater.setProxy(text);
@@ -319,18 +424,27 @@ function registerIpc() {
   });
   ipcMain.on('transfers:drag-out', (event, ids) => {
     if (!Array.isArray(ids)) return event.returnValue = false;
-    const items = ids.map((id) => transfers.get(id)).filter((item) => item?.status === 'complete' && item.direction === 'received' && item.savedPath).map((item) => ({ file: item.savedPath }));
-    if (!items.length || !window || window.isDestroyed()) return event.returnValue = false;
-    window.webContents.startDrag({ items });
+    const files = ids
+      .map((id) => transfers.get(id))
+      .filter((item) => item?.status === 'complete' && item.direction === 'received' && item.savedPath && fsSync.existsSync(item.savedPath))
+      .map((item) => item.savedPath);
+    if (!files.length || !window || window.isDestroyed()) return event.returnValue = false;
+    const icon = getDragIcon();
+    window.webContents.startDrag({
+      ...(files.length === 1 ? { file: files[0] } : { files }),
+      icon
+    });
     event.returnValue = true;
   });
 }
 
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock) {
+  app.quit();
+}
+
 app.on('ready', async () => {
-  if (!app.requestSingleInstanceLock()) {
-    app.quit();
-    return;
-  }
+  if (!gotLock) return;
   store = new ConfigStore(DATA_DIR);
   updater = new Updater({
     currentVersion: app.getVersion(),
@@ -366,17 +480,9 @@ app.on('ready', async () => {
   try {
     await network.start();
     pushState();
-    if (store.config.pairing) {
+    if (store.config.pairing && store.config.pairing.host && store.config.pairing.code) {
       const saved = store.config.pairing;
-      connecting = true;
-      network.connect(saved, saved.code).then((peer) => {
-        connectedPeer = peer;
-        connecting = false;
-        pushState();
-      }).catch(() => {
-        connecting = false;
-        pushState();
-      });
+      network.connect(saved, saved.code).catch(() => {});
     }
   } catch (error) {
     dialog.showErrorBox('无法启动传输服务', `${error.message}\n\n请检查 47821/47822 端口是否被其他程序占用。`);

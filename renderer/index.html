@@ -98,7 +98,7 @@
             <span class="drop-symbol">
               <svg viewBox="0 0 48 48"><path d="M24 7v25m-9-9 9 9 9-9M9 34v6h30v-6"></path></svg>
             </span>
-            <strong>松开，立即发送</strong>
+            <strong id="dragTitle">松开，立即发送</strong>
             <span id="dragTarget">发送到另一台电脑</span>
           </div>
         </div>
@@ -211,7 +211,7 @@
         </div>
         <textarea class="notes-input" id="notesInput" placeholder="随手记点什么，内容只保存在这台电脑上。" spellcheck="false"></textarea>
         <div class="notes-foot">
-          <span id="notesMeta">0 字符</span>
+          <span id="notesMeta">0 字符 · 0 行</span>
           <span>重启或更新应用后内容仍会保留</span>
         </div>
       </section>
@@ -262,7 +262,7 @@
       </div>
 
       <label class="code-field">另一台电脑的配对码
-        <input id="remoteCode" type="text" placeholder="20 位字母和数字" maxlength="24" autocomplete="off" spellcheck="false">
+        <input id="remoteCode" type="text" placeholder="20 位字母和数字" maxlength="32" autocomplete="off" spellcheck="false">
       </label>
       <p class="form-error" id="connectionError" role="alert"></p>
 

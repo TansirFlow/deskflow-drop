@@ -112,6 +112,10 @@ test('normalizeProxy maps modes and validates proxy URLs', () => {
     proxyRules: 'socks5://127.0.0.1:1080',
     proxyBypassRules: '<local>'
   });
+  assert.deepEqual(normalizeProxy('http://127.0.0.1:10808/'), {
+    proxyRules: 'http://127.0.0.1:10808',
+    proxyBypassRules: '<local>'
+  });
   assert.throws(() => normalizeProxy('127.0.0.1:10808'), /代理格式/);
   assert.throws(() => normalizeProxy('http://host'), /代理格式/);
   assert.throws(() => normalizeProxy('http://host:99999'), /代理端口/);
@@ -124,6 +128,7 @@ test('buildWindowsInstallScript waits on pid and start time, then runs the insta
   assert.ok(script.includes("Start-Process -FilePath 'C:\\Users\\a\\AppData\\Roaming\\DeskFlow Drop\\updates\\DeskFlow-Drop-Setup-1.4.2-x64.exe' -ArgumentList '/S'"));
   const quoted = buildWindowsInstallScript(7, "C:\\it's\\setup.exe");
   assert.ok(quoted.includes("C:\\it''s\\setup.exe"));
+  assert.throws(() => buildWindowsInstallScript('abc', 'C:\\setup.exe'), /无效/);
 });
 
 test('updater downloads and verifies a newer release', async () => {
@@ -179,5 +184,30 @@ test('updater emits progress before reaching ready', async () => {
     assert.ok(events.includes('available'));
     assert.ok(events.includes('downloading'));
     assert.ok(events.includes('ready'));
+  });
+});
+
+test('updater ignores prerelease releases and cleans stale .part files', async () => {
+  const stubs = makeStubs();
+  await withUpdater({
+    ...stubs,
+    requestText: async () => JSON.stringify({
+      tag_name: 'v2.0.0-beta.1',
+      prerelease: true,
+      draft: false,
+      assets: ASSETS
+    })
+  }, async (updater) => {
+    const state = await updater.check();
+    assert.equal(state.status, 'up-to-date');
+  });
+
+  await withUpdater(stubs, async (updater, dir) => {
+    await fs.writeFile(path.join(dir, 'stale.dmg.part'), 'junk');
+    await fs.writeFile(path.join(dir, ASSET_NAME), '');
+    const state = await updater.check();
+    assert.equal(state.status, 'ready');
+    assert.equal(fsSync.existsSync(path.join(dir, 'stale.dmg.part')), false);
+    assert.equal(await fs.readFile(state.filePath, 'utf8'), PAYLOAD);
   });
 });
