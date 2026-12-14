@@ -6,6 +6,15 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { WebMonitorServer, publicState } = require('../main/web-server');
+const { APP_ENTRIES } = require('../scripts/package-mac');
+const pkg = require('../package.json');
+
+test('mac packaging copies every top-level entry in build.files', () => {
+  const tops = new Set(pkg.build.files.map((entry) => entry.split('/')[0]));
+  for (const top of tops) {
+    assert.ok(APP_ENTRIES.includes(top), `mac 打包缺少 ${top}`);
+  }
+});
 
 test('publicState hides SSH credentials and key paths', () => {
   const state = publicState({

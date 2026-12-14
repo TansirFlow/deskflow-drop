@@ -11,6 +11,7 @@ const sourceApp = path.join(root, 'node_modules', 'electron', 'dist', 'Electron.
 const targetApp = path.join(release, 'DeskFlow Drop.app');
 const staging = path.join(release, 'dmg-root');
 const dmg = path.join(release, `DeskFlow-Drop-${pkg.version}-${process.arch}.dmg`);
+const APP_ENTRIES = ['main', 'renderer', 'common', 'web', 'build', 'package.json'];
 
 function run(command, args) {
   const result = spawnSync(command, args, { encoding: 'utf8' });
@@ -28,7 +29,7 @@ async function main() {
   await fs.rm(path.join(resources, 'app'), { recursive: true, force: true });
   const appDir = path.join(resources, 'app');
   await fs.mkdir(appDir, { recursive: true });
-  for (const entry of ['main', 'renderer', 'common', 'build', 'package.json']) {
+  for (const entry of APP_ENTRIES) {
     await fs.cp(path.join(root, entry), path.join(appDir, entry), { recursive: true });
   }
   await fs.copyFile(path.join(root, 'build', 'icon.icns'), path.join(resources, 'icon.icns'));
@@ -56,7 +57,11 @@ async function main() {
   console.log(dmg);
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { APP_ENTRIES };
