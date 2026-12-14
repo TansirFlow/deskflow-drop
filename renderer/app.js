@@ -863,10 +863,10 @@ function renderUpdateState() {
   } else if (status === 'ready') {
     const verified = info.verified ? '，SHA-256 已校验' : '';
     const action = platform === 'win32'
-      ? '点击「安装更新」会退出应用并自动安装'
+      ? '点击「打开安装包」会在资源管理器中选中安装包并退出应用，双击安装包即可完成更新'
       : platform === 'darwin'
-        ? '打开安装包后把应用拖进「应用程序」即可完成更新'
-        : '点击「安装更新」打开文件所在位置';
+        ? '点击「打开安装包」会打开安装包并退出应用，把 DeskFlow Drop 拖进「应用程序」完成更新'
+        : '点击「打开安装包」打开文件所在位置';
     text = `新版本 v${info.version} 已下载${verified}；${action}。`;
   } else if (status === 'error') {
     text = info.error || '检查更新失败';
@@ -879,7 +879,7 @@ function renderUpdateState() {
   els.updateProgressFill.style.width = `${Math.max(0, Math.min(100, info?.progress || 0))}%`;
   const ready = status === 'ready';
   els.installUpdateButton.hidden = !ready;
-  els.installUpdateButton.textContent = platform === 'win32' ? '退出并安装' : platform === 'darwin' ? '打开安装包' : '打开所在位置';
+  els.installUpdateButton.textContent = platform === 'linux' ? '打开所在位置' : '打开安装包';
   els.openReleaseButton.hidden = !info?.releaseUrl;
   els.updateActions.hidden = !ready && !info?.releaseUrl;
   syncUpdateProxyControls();
@@ -1223,9 +1223,14 @@ function bindEvents() {
   els.installUpdateButton.addEventListener('click', async () => {
     try {
       const result = await api.installUpdate();
-      if (result.action === 'opened') toast('已打开安装包，把 DeskFlow Drop 拖进「应用程序」完成更新', 'success');
-      else if (result.action === 'revealed') toast('已打开下载位置', 'success');
-      else if (result.action === 'installing') toast('正在退出并安装更新…', 'success');
+      if (result.action === 'opened') {
+        const text = document.body.dataset.platform === 'win32'
+          ? '已打开安装包位置，应用即将退出，请双击安装包完成更新'
+          : '已打开安装包，应用即将退出，请把 DeskFlow Drop 拖进「应用程序」完成更新';
+        toast(text, 'success');
+      } else if (result.action === 'revealed') {
+        toast('已打开下载位置', 'success');
+      }
     } catch (error) { toast(error.message, 'error'); }
   });
   els.openReleaseButton.addEventListener('click', () => {

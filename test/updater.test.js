@@ -13,8 +13,7 @@ const {
   isNewer,
   pickAsset,
   parseChecksums,
-  normalizeProxy,
-  buildWindowsInstallScript
+  normalizeProxy
 } = require('../main/updater');
 
 const runtimeRoot = path.join(__dirname, '..', '.runtime');
@@ -119,16 +118,6 @@ test('normalizeProxy maps modes and validates proxy URLs', () => {
   assert.throws(() => normalizeProxy('127.0.0.1:10808'), /代理格式/);
   assert.throws(() => normalizeProxy('http://host'), /代理格式/);
   assert.throws(() => normalizeProxy('http://host:99999'), /代理端口/);
-});
-
-test('buildWindowsInstallScript waits on pid and start time, then runs the installer silently', () => {
-  const script = buildWindowsInstallScript(4321, 'C:\\Users\\a\\AppData\\Roaming\\DeskFlow Drop\\updates\\DeskFlow-Drop-Setup-1.4.2-x64.exe');
-  assert.ok(script.includes('$processId = 4321'));
-  assert.ok(script.includes('$p.StartTime -ne $start'));
-  assert.ok(script.includes("Start-Process -FilePath 'C:\\Users\\a\\AppData\\Roaming\\DeskFlow Drop\\updates\\DeskFlow-Drop-Setup-1.4.2-x64.exe' -ArgumentList '/S'"));
-  const quoted = buildWindowsInstallScript(7, "C:\\it's\\setup.exe");
-  assert.ok(quoted.includes("C:\\it''s\\setup.exe"));
-  assert.throws(() => buildWindowsInstallScript('abc', 'C:\\setup.exe'), /无效/);
 });
 
 test('updater downloads and verifies a newer release', async () => {

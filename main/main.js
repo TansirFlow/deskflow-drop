@@ -6,12 +6,11 @@ const fsSync = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { spawn } = require('node:child_process');
 const { pathToFileURL } = require('node:url');
 const { ConfigStore } = require('./config');
 const { NetworkService } = require('./network');
 const { SshManager } = require('./ssh');
-const { Updater, normalizeProxy, buildWindowsInstallScript } = require('./updater');
+const { Updater, normalizeProxy } = require('./updater');
 
 const DATA_DIR = process.env.DESKFLOW_DATA_DIR || path.join(app.getPath('userData'));
 app.setPath('userData', DATA_DIR);
@@ -234,21 +233,23 @@ async function installUpdate() {
   } catch {
     throw new Error('安装包文件不存在，请重新检查更新');
   }
+  const quitSoon = () => {
+    setTimeout(() => {
+      quitting = true;
+      app.quit();
+    }, 800);
+  };
   if (process.platform === 'win32') {
-    // Wait for this process to exit, then run the NSIS installer silently; it relaunches the app.
-    const script = buildWindowsInstallScript(process.pid, info.filePath);
-    const encoded = Buffer.from(script, 'utf16le').toString('base64');
-    spawn('powershell.exe', [
-      '-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass',
-      '-EncodedCommand', encoded
-    ], { stdio: 'ignore', windowsHide: true });
-    quitting = true;
-    app.quit();
-    return { action: 'installing' };
+    // Hand installation to the user: reveal the installer in Explorer and quit so
+    // nothing is locked. Double-clicking the one-click installer finishes the update.
+    shell.showItemInFolder(info.filePath);
+    quitSoon();
+    return { action: 'opened' };
   }
   if (process.platform === 'darwin') {
     const error = await shell.openPath(info.filePath);
     if (error) throw new Error(error);
+    quitSoon();
     return { action: 'opened' };
   }
   shell.showItemInFolder(info.filePath);
