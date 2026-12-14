@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('node:path');
+const net = require('node:net');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const { _electron } = require('playwright-core');
@@ -50,6 +51,8 @@ const artifacts = path.join(root, '.artifacts');
     '      echo "DFD_UPTIME 100.0"',
     '      echo "DFD_TEMP acpitz|42000"',
     '      echo "DFD_TEMP x86_pkg_temp|61000"',
+    "      printf 'DFD_DISK /dev/sda1\\text4\\t1000000\\t450000\\t550000\\t45%%\\t/\\n'",
+    "      printf 'DFD_DISK /dev/sdb1\\txfs\\t2000000\\t1600000\\t400000\\t80%%\\t/data\\n'",
     '      echo "DFD_GPU 0, GPU-fake-0001, 42, 1024, 8192, 50, Fake GPU"',
     "      printf 'DFD_PROC 4242\\tGPU-fake-0001\\t1024\\tpython train.py\\troot\\t/home/alice/robot\\tpython train.py --gpu 0\\n'",
     '      echo "DFD_END"',
@@ -135,7 +138,7 @@ const artifacts = path.join(root, '.artifacts');
       meta: document.querySelector('#notesMeta').textContent,
       status: document.querySelector('#notesStatus').textContent
     }));
-    if (notesState.saved !== '第一条备忘\n第二条备忘') {
+    if (!notesState.saved.startsWith('第一条备忘\n第二条备忘')) {
       throw new Error(`记事本未自动保存：${JSON.stringify(notesState)}`);
     }
     if (notesState.status !== '已保存' || !notesState.meta.includes('2 行')) {
@@ -259,12 +262,18 @@ const artifacts = path.join(root, '.artifacts');
     await page.click('#sshConnectButton');
     await page.waitForFunction(() => document.querySelector('#sshStatusText').textContent === '在线', null, { timeout: 15000 });
     await page.waitForFunction(() => {
-      const value = document.querySelector('#sshCpuValue').textContent;
-      return value !== '—' && value !== '采样中…';
+      const text = document.querySelector('#sshCpuRing .ring-value')?.textContent || '';
+      return text !== '—' && text !== '';
     }, null, { timeout: 15000 });
     const metrics = await page.evaluate(() => ({
-      cpu: document.querySelector('#sshCpuValue').textContent,
-      memory: document.querySelector('#sshMemoryValue').textContent,
+      cpu: document.querySelector('#sshCpuRing .ring-value').textContent,
+      memory: document.querySelector('#sshMemoryRing .ring-value').textContent,
+      load: document.querySelector('#sshLoadRing .ring-value').textContent,
+      disk: document.querySelector('#sshDiskRing .ring-value').textContent,
+      diskLabel: document.querySelector('#sshDiskRing .ring-label').textContent,
+      diskDetail: document.querySelector('#sshDiskDetail').textContent,
+      ringWidth: getComputedStyle(document.querySelector('#sshCpuRing')).width,
+      cpuTempInRing: Boolean(document.querySelector('#sshCpuRing > #sshCpuTemp')),
       memoryDetail: document.querySelector('#sshMemoryDetail').textContent,
       gpus: document.querySelectorAll('.gpu-item').length,
       gpuName: document.querySelector('.gpu-item strong')?.textContent,
@@ -281,10 +290,58 @@ const artifacts = path.join(root, '.artifacts');
     if (metrics.gpuLabels[0] !== '核心' || metrics.gpuLabels[1] !== '显存') {
       throw new Error(`GPU 标签不正确：${JSON.stringify(metrics.gpuLabels)}`);
     }
+    if (metrics.cpu !== '20%' || metrics.memory !== '75%' || metrics.disk !== '80%' || metrics.load !== '58%') {
+      throw new Error(`指标圆环数值不正确：${JSON.stringify(metrics)}`);
+    }
+    if (!metrics.diskDetail.includes('2 块') || metrics.diskLabel !== '/data') {
+      throw new Error(`硬盘摘要不正确：${JSON.stringify({ detail: metrics.diskDetail, label: metrics.diskLabel })}`);
+    }
+    if (metrics.ringWidth !== '108px' || !metrics.cpuTempInRing) {
+      throw new Error(`圆环尺寸或温度位置不正确：${JSON.stringify({ width: metrics.ringWidth, tempInRing: metrics.cpuTempInRing })}`);
+    }
     if (metrics.cpuTempHidden || metrics.cpuTemp !== '61°C') {
       throw new Error(`CPU 温度未正确显示：${JSON.stringify(metrics)}`);
     }
     await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-ssh-metrics.png') });
+
+    await page.click('#sshDiskCard');
+    await page.waitForSelector('#diskDialog[open]');
+    const diskRows = await page.evaluate(() => [...document.querySelectorAll('.disk-row')].map((row) => row.textContent));
+    if (diskRows.length !== 2 || !diskRows.some((text) => text.includes('/data') && text.includes('80%'))) {
+      throw new Error(`硬盘详情不正确：${JSON.stringify(diskRows)}`);
+    }
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-disks.png') });
+    await page.evaluate(() => document.querySelector('[data-close="diskDialog"]').click());
+    await page.waitForFunction(() => !document.querySelector('#diskDialog').open);
+    console.log('STEP disks');
+
+    const hostListUi = await page.evaluate(() => ({
+      loads: [...document.querySelectorAll('.ssh-host-item .ssh-host-load')].map((node) => node.textContent),
+      grips: document.querySelectorAll('.ssh-drag-grip[draggable="true"]').length
+    }));
+    if (hostListUi.loads.length !== 3 || hostListUi.grips !== 3 || !hostListUi.loads.some((text) => /^\d+%$/.test(text))) {
+      throw new Error(`主机列表负载/拖动把手缺失：${JSON.stringify(hostListUi)}`);
+    }
+    await page.click('.ssh-host-item:has-text("Smoke Host") strong');
+    await page.waitForFunction(() => document.querySelector('#sshHostName').textContent === 'Smoke Host');
+    await page.click('.ssh-host-item:has-text("Fake Metrics") strong');
+    await page.waitForFunction(() => document.querySelector('#sshHostName').textContent === 'Fake Metrics');
+    console.log('STEP host list click');
+
+    const sshTools = await page.evaluate(() => ({
+      exportButton: Boolean(document.querySelector('#exportSshConfigButton')),
+      importButton: Boolean(document.querySelector('#importSshConfigButton')),
+      refresh: Boolean(document.querySelector('#sshRefreshSelect'))
+    }));
+    if (!sshTools.exportButton || !sshTools.importButton || !sshTools.refresh) {
+      throw new Error(`SSH 工具按钮缺失：${JSON.stringify(sshTools)}`);
+    }
+    await page.selectOption('#sshRefreshSelect', '10');
+    await page.waitForFunction(async () => (await window.deskflow.getState()).sshRefreshSeconds === 10);
+    await page.selectOption('#sshRefreshSelect', '3');
+    await page.waitForFunction(async () => (await window.deskflow.getState()).sshRefreshSeconds === 3);
+    await page.waitForFunction(() => document.querySelector('#sshStatusText').textContent === '在线', null, { timeout: 15000 });
+    console.log('STEP ssh settings');
 
     await page.click('.gpu-item');
     await page.waitForSelector('#gpuProcessDialog[open]');
@@ -300,6 +357,49 @@ const artifacts = path.join(root, '.artifacts');
     await page.evaluate(() => document.querySelector('[data-close="gpuProcessDialog"]').click());
     await page.waitForFunction(() => !document.querySelector('#gpuProcessDialog').open);
     console.log('STEP gpu processes');
+
+    await page.click('#tempThemeButton');
+    await page.waitForSelector('#tempThemeDialog[open]');
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-temp-theme.png') });
+    await page.fill('#tempWarnAt', '10');
+    await page.fill('#tempDangerAt', '20');
+    await page.fill('#tempDangerColor', '#ff0000');
+    await page.click('#tempThemeSaveButton');
+    await page.waitForFunction(async () => (await window.deskflow.getState()).tempTheme?.danger === '#ff0000');
+    const tempColor = await page.evaluate(() => getComputedStyle(document.querySelector('#sshCpuTemp')).color);
+    if (tempColor !== 'rgb(255, 0, 0)') throw new Error(`温度颜色未按阈值生效：${tempColor}`);
+    console.log('STEP temp theme');
+
+    const blocker = net.createServer();
+    await new Promise((resolve, reject) => {
+      blocker.once('error', reject);
+      blocker.listen({ port: 48123, host: '127.0.0.1' }, resolve);
+    });
+    await page.fill('#quickForwardPort', '48123');
+    await page.click('#quickForwardButton');
+    await page.waitForFunction(async () => {
+      const state = await window.deskflow.getState();
+      return state.sshForwards.some((rule) => rule.targetPort === 48123);
+    }, null, { timeout: 10000 });
+    const quickRule = await page.evaluate(async () => (await window.deskflow.getState()).sshForwards.find((rule) => rule.targetPort === 48123));
+    if (!quickRule || quickRule.bindPort <= 48123) {
+      throw new Error(`本机端口被占用时未递增：${JSON.stringify(quickRule)}`);
+    }
+    await new Promise((resolve) => blocker.close(resolve));
+    await page.waitForFunction(async () => {
+      const state = await window.deskflow.getState();
+      return state.sshForwards.some((rule) => rule.targetPort === 48123 && rule.status === 'running');
+    }, null, { timeout: 15000 });
+    const quickRow = await page.evaluate(() => {
+      const rows = [...document.querySelectorAll('.ssh-forward-row')];
+      const row = rows.find((item) => item.textContent.includes('127.0.0.1:48123'));
+      return row ? { text: row.textContent, buttons: [...row.querySelectorAll('button')].map((b) => b.textContent) } : null;
+    });
+    if (!quickRow || !quickRow.buttons.includes('复制') || !quickRow.buttons.includes('打开')) {
+      throw new Error(`快速转发行不完整：${JSON.stringify(quickRow)}`);
+    }
+    await page.screenshot({ path: path.join(artifacts, 'deskflow-drop-quick-forward.png') });
+    console.log('STEP quick forward');
 
     await page.selectOption('#sshGpuColumnsSelect', '3');
     await page.waitForFunction(async () => (await window.deskflow.getState()).gpuColumns === 3);

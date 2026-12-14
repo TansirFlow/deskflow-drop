@@ -6,11 +6,13 @@ const fsSync = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const net = require('node:net');
 const { pathToFileURL } = require('node:url');
 const { ConfigStore } = require('./config');
 const { NetworkService } = require('./network');
 const { SshManager } = require('./ssh');
 const { Updater, normalizeProxy } = require('./updater');
+const { normalizeTempTheme } = require('./ssh-metrics');
 
 const DATA_DIR = process.env.DESKFLOW_DATA_DIR || path.join(app.getPath('userData'));
 app.setPath('userData', DATA_DIR);
@@ -44,7 +46,9 @@ function snapshot() {
     appVersion: app.getVersion(),
     update: updater?.snapshot() || null,
     gpuColumns: Number(store.config.gpuColumns) || 0,
+    tempTheme: normalizeTempTheme(store.config.tempTheme),
     sshAvailable: ssh?.available || false,
+    sshRefreshSeconds: ssh?.refreshSeconds || 3,
     sshHosts: ssh?.listHosts() || [],
     sshForwards: ssh?.listForwards() || []
   };
@@ -257,6 +261,57 @@ async function installUpdate() {
   return { action: 'revealed' };
 }
 
+function probePortFree(port) {
+  return new Promise((resolve) => {
+    const server = net.createServer();
+    let settled = false;
+    const done = (value) => {
+      if (settled) return;
+      settled = true;
+      try { server.close(); } catch {}
+      resolve(value);
+    };
+    server.once('error', () => done(false));
+    server.listen({ port, host: '127.0.0.1', exclusive: true }, () => done(true));
+  });
+}
+
+async function quickForward(hostId, port) {
+  const host = ssh?.hosts.find((item) => item.id === hostId);
+  if (!host) throw new Error('主机不存在');
+  if (ssh.hostState(hostId).status !== 'online') throw new Error('请先连接该主机');
+  const serverPort = Number(port);
+  if (!Number.isInteger(serverPort) || serverPort < 1 || serverPort > 65535) throw new Error('端口必须是 1–65535');
+  const used = new Set(
+    ssh.forwardsList
+      .filter((rule) => ['127.0.0.1', 'localhost'].includes(rule.bindHost))
+      .map((rule) => rule.bindPort)
+  );
+  let localPort = serverPort;
+  for (let attempt = 0; attempt < 200 && localPort <= 65535; attempt += 1, localPort += 1) {
+    if (used.has(localPort)) continue;
+    if (await probePortFree(localPort)) break;
+  }
+  if (localPort > 65535) throw new Error('没有找到可用的本地端口');
+  const saved = ssh.saveForward({
+    hostId,
+    name: `快速转发 ${serverPort}`,
+    direction: 'local',
+    bindHost: '127.0.0.1',
+    bindPort: localPort,
+    targetHost: '127.0.0.1',
+    targetPort: serverPort,
+    autoStart: false
+  });
+  try {
+    ssh.startForward(saved.id);
+  } catch (error) {
+    try { ssh.deleteForward(saved.id); } catch {}
+    throw error;
+  }
+  return { id: saved.id, localPort, serverPort };
+}
+
 function registerIpc() {
   ipcMain.handle('state:get', () => snapshot());
   ipcMain.handle('app:minimize', () => hideToTray());
@@ -406,8 +461,56 @@ function registerIpc() {
   ipcMain.handle('ssh:forward:delete', (_event, ruleId) => ssh.deleteForward(ruleId));
   ipcMain.handle('ssh:forward:start', (_event, ruleId) => ssh.startForward(ruleId));
   ipcMain.handle('ssh:forward:stop', (_event, ruleId) => ssh.stopForward(ruleId));
+  ipcMain.handle('ssh:forward:quick', (_event, payload) => quickForward(payload?.hostId, payload?.port));
+  ipcMain.handle('temp:theme:save', (_event, value) => {
+    const theme = normalizeTempTheme(value);
+    store.update({ tempTheme: theme });
+    pushState();
+    return theme;
+  });
+  ipcMain.handle('shell:open-url', async (_event, url) => {
+    let parsed;
+    try {
+      parsed = new URL(String(url || ''));
+    } catch {
+      throw new Error('链接无效');
+    }
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('只支持打开 http/https 链接');
+    await shell.openExternal(parsed.href);
+    return true;
+  });
   ipcMain.handle('ssh:known-hosts:reset', (_event, hostId) => ssh.resetKnownHost(hostId));
   ipcMain.handle('ssh:host:reorder', (_event, order) => ssh.reorderHosts(order));
+  ipcMain.handle('ssh:refresh:set', (_event, value) => ssh.setRefreshInterval(value));
+  ipcMain.handle('ssh:config:export', async () => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const result = await dialog.showSaveDialog(window, {
+      title: '导出 SSH 配置',
+      defaultPath: path.join(app.getPath('downloads'), `deskflow-drop-ssh-${stamp}.json`),
+      filters: [{ name: 'JSON', extensions: ['json'] }]
+    });
+    if (result.canceled || !result.filePath) return null;
+    const data = ssh.exportConfig();
+    await fs.writeFile(result.filePath, JSON.stringify(data, null, 2), 'utf8');
+    return { path: result.filePath, hosts: data.hosts.length, forwards: data.forwards.length };
+  });
+  ipcMain.handle('ssh:config:import', async () => {
+    const result = await dialog.showOpenDialog(window, {
+      title: '导入 SSH 配置',
+      filters: [{ name: 'JSON', extensions: ['json'] }],
+      properties: ['openFile']
+    });
+    if (result.canceled || !result.filePaths[0]) return null;
+    const filePath = result.filePaths[0];
+    let payload;
+    try {
+      payload = JSON.parse(await fs.readFile(filePath, 'utf8'));
+    } catch {
+      throw new Error('无法读取配置文件，请确认是有效的 JSON');
+    }
+    const summary = ssh.importConfig(payload);
+    return { path: filePath, ...summary };
+  });
   ipcMain.handle('gpu:columns:save', (_event, value) => {
     const columns = Number(value);
     if (![0, 1, 2, 3, 4].includes(columns)) throw new Error('每行显卡数量无效');

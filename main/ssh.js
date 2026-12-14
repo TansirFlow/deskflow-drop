@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const {
   validateHostInput,
+  sanitizeHostRecord,
   validateForwardInput,
   buildMonitorArgs,
   buildTestArgs,
@@ -15,6 +16,7 @@ const {
   parseMetricsBlock,
   parseJumpSpec,
   normalizeKnownHostKey,
+  normalizeRefreshInterval,
   sshKnownHostKeys,
   extractHostKeyError
 } = require('./ssh-metrics');
@@ -39,6 +41,7 @@ class SshManager extends EventEmitter {
   get config() { return this.store.config; }
   get hosts() { return Array.isArray(this.config.sshHosts) ? this.config.sshHosts : []; }
   get forwardsList() { return Array.isArray(this.config.sshForwards) ? this.config.sshForwards : []; }
+  get refreshSeconds() { return normalizeRefreshInterval(this.config.sshRefreshSeconds); }
 
   async start() {
     this.available = await this.checkAvailable();
@@ -82,6 +85,7 @@ class SshManager extends EventEmitter {
   snapshot() {
     return {
       available: this.available,
+      refreshSeconds: this.refreshSeconds,
       hosts: this.listHosts(),
       forwards: this.listForwards()
     };
@@ -197,6 +201,125 @@ class SshManager extends EventEmitter {
     return this.listHosts();
   }
 
+  setRefreshInterval(value) {
+    const seconds = normalizeRefreshInterval(value);
+    this.store.update({ sshRefreshSeconds: seconds });
+    for (const [hostId, conn] of this.connections) {
+      if (!['connecting', 'online'].includes(conn.status)) continue;
+      const host = this.hosts.find((item) => item.id === hostId);
+      if (!host) continue;
+      clearTimeout(conn.firstFrameTimer);
+      clearTimeout(conn.retryTimer);
+      conn.status = 'connecting';
+      conn.failureHandled = false;
+      conn.attempt = 0;
+      this.killChild(conn.child);
+      this.spawnMonitor(conn, host);
+    }
+    this.emitUpdate('config');
+    return seconds;
+  }
+
+  exportConfig() {
+    return {
+      app: 'deskflow-drop',
+      kind: 'ssh-config',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      hosts: this.hosts.map((host) => ({
+        id: host.id,
+        name: host.name,
+        host: host.host,
+        port: host.port,
+        username: host.username,
+        jump: host.jump,
+        authType: host.authType,
+        keyPath: host.keyPath,
+        gpuUserPattern: host.gpuUserPattern || '',
+        autoConnect: Boolean(host.autoConnect)
+      })),
+      forwards: this.forwardsList.map((rule) => ({
+        hostId: rule.hostId,
+        name: rule.name,
+        direction: rule.direction,
+        bindHost: rule.bindHost,
+        bindPort: rule.bindPort,
+        targetHost: rule.targetHost,
+        targetPort: rule.targetPort,
+        autoStart: Boolean(rule.autoStart)
+      }))
+    };
+  }
+
+  hostIdentity(host) {
+    return `${String(host.host || '').toLowerCase()}|${host.port}|${host.username || ''}|${String(host.jump || '').toLowerCase()}`;
+  }
+
+  importConfig(payload) {
+    if (!payload || typeof payload !== 'object' || !Array.isArray(payload.hosts)) {
+      throw new Error('导入文件格式不正确');
+    }
+    const importedHosts = payload.hosts;
+    const importedForwards = Array.isArray(payload.forwards) ? payload.forwards : [];
+    const existingByIdentity = new Map(this.hosts.map((host) => [this.hostIdentity(host), host.id]));
+    const idMap = new Map();
+    const addedHosts = [];
+    let skippedHosts = 0;
+    for (const raw of importedHosts) {
+      let clean;
+      try {
+        clean = sanitizeHostRecord(raw);
+      } catch {
+        skippedHosts += 1;
+        continue;
+      }
+      const identity = this.hostIdentity(clean);
+      if (existingByIdentity.has(identity)) {
+        if (raw?.id) idMap.set(String(raw.id), existingByIdentity.get(identity));
+        skippedHosts += 1;
+        continue;
+      }
+      const host = { id: crypto.randomUUID(), ...clean, createdAt: Date.now() };
+      addedHosts.push(host);
+      existingByIdentity.set(identity, host.id);
+      if (raw?.id) idMap.set(String(raw.id), host.id);
+    }
+    const existingForwards = new Set(this.forwardsList.map((rule) => (
+      `${rule.hostId}|${rule.direction}|${rule.bindHost}|${rule.bindPort}|${rule.targetHost}|${rule.targetPort}`
+    )));
+    const addedForwards = [];
+    let skippedForwards = 0;
+    for (const raw of importedForwards) {
+      const hostId = idMap.get(String(raw?.hostId || ''));
+      if (!hostId) {
+        skippedForwards += 1;
+        continue;
+      }
+      let clean;
+      try {
+        clean = validateForwardInput(raw, hostId);
+      } catch {
+        skippedForwards += 1;
+        continue;
+      }
+      const key = `${clean.hostId}|${clean.direction}|${clean.bindHost}|${clean.bindPort}|${clean.targetHost}|${clean.targetPort}`;
+      if (existingForwards.has(key)) {
+        skippedForwards += 1;
+        continue;
+      }
+      existingForwards.add(key);
+      addedForwards.push({ id: crypto.randomUUID(), ...clean, createdAt: Date.now() });
+    }
+    if (addedHosts.length || addedForwards.length) {
+      this.store.update({
+        sshHosts: [...this.hosts, ...addedHosts],
+        sshForwards: [...this.forwardsList, ...addedForwards]
+      });
+      this.emitUpdate('config');
+    }
+    return { hosts: addedHosts.length, forwards: addedForwards.length, skippedHosts, skippedForwards };
+  }
+
   deleteHost(hostId) {
     const host = this.hosts.find((item) => item.id === hostId);
     if (!host) throw new Error('主机不存在');
@@ -266,7 +389,7 @@ class SshManager extends EventEmitter {
 
     let child;
     try {
-      child = spawn(this.sshBinary, buildMonitorArgs(host, this.knownHostsPath), {
+      child = spawn(this.sshBinary, buildMonitorArgs(host, this.knownHostsPath, this.refreshSeconds), {
         windowsHide: true,
         stdio: ['ignore', 'pipe', 'pipe']
       });

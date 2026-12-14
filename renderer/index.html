@@ -130,7 +130,11 @@
               <p class="intro-label">Remote hosts</p>
               <h2 id="sshPageTitle">SSH 管理</h2>
             </div>
-            <button class="primary-button small" id="addSshHostButton" type="button">添加</button>
+            <div class="ssh-sidebar-actions">
+              <button class="text-button" id="exportSshConfigButton" type="button">导出</button>
+              <button class="text-button" id="importSshConfigButton" type="button">导入</button>
+              <button class="primary-button small" id="addSshHostButton" type="button">添加</button>
+            </div>
           </div>
           <div class="ssh-availability" id="sshAvailability" hidden></div>
           <div class="ssh-host-list" id="sshHostList" role="list"></div>
@@ -155,6 +159,17 @@
               <div class="ssh-header-actions">
                 <button class="primary-button" id="sshConnectButton" type="button">连接</button>
                 <button class="secondary-button" id="sshEditHostButton" type="button">编辑</button>
+                <label class="ssh-refresh-control">刷新
+                  <select id="sshRefreshSelect">
+                    <option value="1">1 秒</option>
+                    <option value="2">2 秒</option>
+                    <option value="3" selected>3 秒</option>
+                    <option value="5">5 秒</option>
+                    <option value="10">10 秒</option>
+                    <option value="30">30 秒</option>
+                  </select>
+                </label>
+                <button class="text-button" id="tempThemeButton" type="button">温度配色</button>
                 <button class="text-button danger-text" id="sshDeleteHostButton" type="button">删除</button>
               </div>
             </header>
@@ -167,15 +182,25 @@
             </div>
 
             <section class="ssh-metrics" aria-label="系统指标">
-              <article class="metric-card">
-                <div class="metric-head"><span>CPU</span><span class="metric-temp" id="sshCpuTemp" hidden></span><strong id="sshCpuValue">—</strong></div>
-                <div class="metric-track"><div class="metric-fill" id="sshCpuFill"></div></div>
-                <small id="sshCpuDetail">连接后显示实时指标</small>
-              </article>
-              <article class="metric-card">
-                <div class="metric-head"><span>内存</span><strong id="sshMemoryValue">—</strong></div>
-                <div class="metric-track"><div class="metric-fill memory" id="sshMemoryFill"></div></div>
-                <small id="sshMemoryDetail">连接后显示实时指标</small>
+              <article class="metric-card status-card">
+                <div class="status-rings">
+                  <div class="status-ring">
+                    <div class="ring-body" id="sshLoadRing"></div>
+                    <small id="sshLoadDetail">连接后显示实时指标</small>
+                  </div>
+                  <div class="status-ring">
+                    <div class="ring-body" id="sshCpuRing"><span class="metric-temp" id="sshCpuTemp" hidden></span></div>
+                    <small id="sshCpuDetail">连接后显示实时指标</small>
+                  </div>
+                  <div class="status-ring">
+                    <div class="ring-body" id="sshMemoryRing"></div>
+                    <small id="sshMemoryDetail">连接后显示实时指标</small>
+                  </div>
+                  <div class="status-ring disk-card" id="sshDiskCard" role="button" tabindex="0" title="点击查看硬盘详情">
+                    <div class="ring-body" id="sshDiskRing"></div>
+                    <small id="sshDiskDetail">连接后显示实时指标</small>
+                  </div>
+                </div>
               </article>
               <article class="metric-card gpu-card" id="sshGpuCard" hidden>
                 <div class="metric-head">
@@ -202,6 +227,8 @@
                 <h2>端口转发</h2>
                 <div class="ssh-forward-heading-actions">
                   <span id="sshForwardCount">还没有规则</span>
+                  <input id="quickForwardPort" class="quick-forward-input" type="number" min="1" max="65535" placeholder="端口">
+                  <button class="secondary-button small" id="quickForwardButton" type="button" disabled title="把服务器上的该端口映射到本机同端口；本机端口被占用时自动 +1">快速添加</button>
                   <button class="secondary-button small" id="addSshForwardButton" type="button" disabled>添加转发</button>
                 </div>
               </div>
@@ -469,6 +496,39 @@
     </div>
   </dialog>
 
+  <dialog class="modal temp-theme-modal" id="tempThemeDialog" aria-labelledby="tempThemeTitle">
+    <div class="modal-header">
+      <div>
+        <p class="modal-kicker">温度配色</p>
+        <h2 id="tempThemeTitle">温度颜色与阈值</h2>
+      </div>
+      <button class="modal-close" type="button" data-close="tempThemeDialog" aria-label="关闭">×</button>
+    </div>
+    <div class="temp-theme-grid">
+      <label>偏高阈值 (°C)
+        <input id="tempWarnAt" type="number" min="0" max="150" step="1">
+      </label>
+      <label>危险阈值 (°C)
+        <input id="tempDangerAt" type="number" min="0" max="150" step="1">
+      </label>
+      <label>正常颜色
+        <input id="tempNormalColor" type="color">
+      </label>
+      <label>偏高颜色
+        <input id="tempWarnColor" type="color">
+      </label>
+      <label>危险颜色
+        <input id="tempDangerColor" type="color">
+      </label>
+    </div>
+    <p class="ssh-field-hint">阈值需满足「偏高 &lt; 危险」，颜色用于 CPU 与 GPU 的温度标签。</p>
+    <p class="form-error" id="tempThemeError" role="alert"></p>
+    <div class="modal-actions">
+      <button class="secondary-button" type="button" data-close="tempThemeDialog">取消</button>
+      <button class="primary-button" id="tempThemeSaveButton" type="button">保存</button>
+    </div>
+  </dialog>
+
   <dialog class="modal gpu-process-modal" id="gpuProcessDialog" aria-labelledby="gpuProcessTitle">
     <div class="modal-header">
       <div>
@@ -481,6 +541,21 @@
     <div class="gpu-process-table" id="gpuProcessList"></div>
     <div class="modal-actions">
       <button class="primary-button" type="button" data-close="gpuProcessDialog">关闭</button>
+    </div>
+  </dialog>
+
+  <dialog class="modal disk-modal" id="diskDialog" aria-labelledby="diskTitle">
+    <div class="modal-header">
+      <div>
+        <p class="modal-kicker">硬盘</p>
+        <h2 id="diskTitle">硬盘使用情况</h2>
+      </div>
+      <button class="modal-close" type="button" data-close="diskDialog" aria-label="关闭">×</button>
+    </div>
+    <p class="gpu-process-meta" id="diskMeta"></p>
+    <div class="disk-list" id="diskList"></div>
+    <div class="modal-actions">
+      <button class="primary-button" type="button" data-close="diskDialog">关闭</button>
     </div>
   </dialog>
 

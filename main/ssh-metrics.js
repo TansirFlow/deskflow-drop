@@ -6,39 +6,61 @@ const path = require('node:path');
 
 const MONITOR_INTERVAL = 3000;
 const MAX_HOST_LENGTH = 253;
+const IGNORED_FS_TYPES = new Set([
+  'tmpfs', 'devtmpfs', 'squashfs', 'overlay', 'ramfs', 'aufs',
+  'proc', 'sysfs', 'cgroup', 'cgroup2', 'devpts', 'mqueue', 'debugfs',
+  'tracefs', 'securityfs', 'pstore', 'bpf', 'autofs', 'nsfs', 'efivarfs',
+  'configfs', 'fusectl', 'binfmt_misc', 'hugetlbfs', 'fuse.lxcfs',
+  'fuse.gvfsd-fuse', 'fuse.portal'
+]);
 
-// Runs on the remote host. Keep this a fixed string: no user input is interpolated.
-const MONITOR_SCRIPT = [
-  'while :; do',
-  "  printf 'DFD_BEGIN %s\\n' \"$(date +%s)\"",
-  "  printf 'DFD_SYS %s|%s|%s\\n' \"$(uname -s)\" \"$(hostname)\" \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"",
-  "  head -n 1 /proc/stat 2>/dev/null | sed 's/^/DFD_CPU /'",
-  "  grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo 2>/dev/null | sed 's/^/DFD_MEM /'",
-  "  printf 'DFD_LOAD %s\\n' \"$(cat /proc/loadavg 2>/dev/null)\"",
-  "  printf 'DFD_UPTIME %s\\n' \"$(cut -d' ' -f1 /proc/uptime 2>/dev/null)\"",
-  '  for zone in /sys/class/thermal/thermal_zone*; do',
-  '    [ -r "$zone/temp" ] || continue',
-  "    printf 'DFD_TEMP %s|%s\\n' \"$(cat \"$zone/type\" 2>/dev/null)\" \"$(cat \"$zone/temp\" 2>/dev/null)\"",
-  '  done',
-  '  if command -v nvidia-smi >/dev/null 2>&1; then',
-  '    if command -v timeout >/dev/null 2>&1; then',
-  "      timeout 3 nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,name --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
-  '    else',
-  "      nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,name --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
-  '    fi',
-  "    nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory,process_name --format=csv,noheader,nounits 2>/dev/null | while IFS=, read -r pid uuid mem name; do",
-  "      pid=$(echo \"$pid\" | tr -d ' ')",
-  '      [ -n "$pid" ] || continue',
-  "      user=$(ps -o user= -p \"$pid\" 2>/dev/null)",
-  "      cwd=$(readlink \"/proc/$pid/cwd\" 2>/dev/null)",
-  "      cmd=$(tr '\\0' ' ' < \"/proc/$pid/cmdline\" 2>/dev/null | cut -c1-240)",
-  "      printf 'DFD_PROC %s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$pid\" \"$(echo \"$uuid\" | tr -d ' ')\" \"$(echo \"$mem\" | tr -d ' ')\" \"$(echo \"$name\" | tr '\\t' ' ')\" \"$(echo \"$user\" | tr '\\t' ' ')\" \"$(echo \"$cwd\" | tr '\\t' ' ')\" \"$(echo \"$cmd\" | tr '\\t' ' ')\"",
-  '    done',
-  '  fi',
-  '  echo DFD_END',
-  '  sleep 3',
-  'done'
-].join('\n');
+const DEFAULT_REFRESH_SECONDS = 3;
+
+function normalizeRefreshInterval(value) {
+  const number = Number(value);
+  if (!Number.isFinite(number)) return DEFAULT_REFRESH_SECONDS;
+  return Math.max(1, Math.min(60, Math.round(number)));
+}
+
+// Runs on the remote host. Keep this a fixed string: only the validated sleep
+// interval is interpolated.
+function buildMonitorScript(intervalSeconds = DEFAULT_REFRESH_SECONDS) {
+  const seconds = normalizeRefreshInterval(intervalSeconds);
+  return [
+    'while :; do',
+    "  printf 'DFD_BEGIN %s\\n' \"$(date +%s)\"",
+    "  printf 'DFD_SYS %s|%s|%s\\n' \"$(uname -s)\" \"$(hostname)\" \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"",
+    "  head -n 1 /proc/stat 2>/dev/null | sed 's/^/DFD_CPU /'",
+    "  grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo 2>/dev/null | sed 's/^/DFD_MEM /'",
+    "  printf 'DFD_LOAD %s\\n' \"$(cat /proc/loadavg 2>/dev/null)\"",
+    "  printf 'DFD_UPTIME %s\\n' \"$(cut -d' ' -f1 /proc/uptime 2>/dev/null)\"",
+    "  df -P -k -T 2>/dev/null | awk 'NR>1 { printf \"DFD_DISK %s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\", $1, $2, $3, $4, $5, $6, $7 }'",
+    '  for zone in /sys/class/thermal/thermal_zone*; do',
+    '    [ -r "$zone/temp" ] || continue',
+    "    printf 'DFD_TEMP %s|%s\\n' \"$(cat \"$zone/type\" 2>/dev/null)\" \"$(cat \"$zone/temp\" 2>/dev/null)\"",
+    '  done',
+    '  if command -v nvidia-smi >/dev/null 2>&1; then',
+    '    if command -v timeout >/dev/null 2>&1; then',
+    "      timeout 3 nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,name --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
+    '    else',
+    "      nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,name --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
+    '    fi',
+    "    nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory,process_name --format=csv,noheader,nounits 2>/dev/null | while IFS=, read -r pid uuid mem name; do",
+    "      pid=$(echo \"$pid\" | tr -d ' ')",
+    '      [ -n "$pid" ] || continue',
+    "      user=$(ps -o user= -p \"$pid\" 2>/dev/null)",
+    "      cwd=$(readlink \"/proc/$pid/cwd\" 2>/dev/null)",
+    "      cmd=$(tr '\\0' ' ' < \"/proc/$pid/cmdline\" 2>/dev/null | cut -c1-240)",
+    "      printf 'DFD_PROC %s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$pid\" \"$(echo \"$uuid\" | tr -d ' ')\" \"$(echo \"$mem\" | tr -d ' ')\" \"$(echo \"$name\" | tr '\\t' ' ')\" \"$(echo \"$user\" | tr '\\t' ' ')\" \"$(echo \"$cwd\" | tr '\\t' ' ')\" \"$(echo \"$cmd\" | tr '\\t' ' ')\"",
+    '    done',
+    '  fi',
+    '  echo DFD_END',
+    `  sleep ${seconds}`,
+    'done'
+  ].join('\n');
+}
+
+const MONITOR_SCRIPT = buildMonitorScript(DEFAULT_REFRESH_SECONDS);
 
 function expandHome(value) {
   const text = String(value || '').trim();
@@ -143,6 +165,39 @@ function extractHostKeyError(stderr, knownHostsText) {
   return { type: 'hostkey', changedHost, fingerprints };
 }
 
+const DEFAULT_TEMP_THEME = {
+  warnAt: 65,
+  dangerAt: 80,
+  normal: '#268461',
+  warn: '#f4773c',
+  danger: '#c64b42'
+};
+
+function normalizeColor(value, fallback) {
+  const text = String(value || '').trim();
+  return /^#[0-9a-f]{6}$/i.test(text) ? text.toLowerCase() : fallback;
+}
+
+function normalizeTempTheme(input) {
+  const source = input && typeof input === 'object' ? input : {};
+  const clamp = (value, fallback) => {
+    const number = Number(value);
+    if (!Number.isFinite(number)) return fallback;
+    return Math.max(0, Math.min(150, Math.round(number)));
+  };
+  const theme = {
+    warnAt: clamp(source.warnAt, DEFAULT_TEMP_THEME.warnAt),
+    dangerAt: clamp(source.dangerAt, DEFAULT_TEMP_THEME.dangerAt),
+    normal: normalizeColor(source.normal, DEFAULT_TEMP_THEME.normal),
+    warn: normalizeColor(source.warn, DEFAULT_TEMP_THEME.warn),
+    danger: normalizeColor(source.danger, DEFAULT_TEMP_THEME.danger)
+  };
+  if (theme.warnAt >= theme.dangerAt) {
+    theme.warnAt = Math.max(0, theme.dangerAt - 5);
+  }
+  return theme;
+}
+
 function validateHostInput(input) {
   if (!input || typeof input !== 'object') throw new Error('主机信息无效');
   const host = cleanHost(input.host);
@@ -160,6 +215,38 @@ function validateHostInput(input) {
     if (!stats.isFile()) throw new Error(`私钥路径不是文件：${expanded}`);
     keyPath = String(input.keyPath || '').trim();
   }
+  let gpuUserPattern = String(input.gpuUserPattern || '').trim();
+  if (gpuUserPattern) {
+    if (gpuUserPattern.length > 200) throw new Error('用户名匹配正则过长');
+    try {
+      new RegExp(gpuUserPattern);
+    } catch {
+      throw new Error('用户名匹配正则无效');
+    }
+  }
+  return {
+    name: cleanName(input.name, `${username ? `${username}@` : ''}${host}`),
+    host,
+    port,
+    username,
+    jump,
+    authType,
+    keyPath,
+    gpuUserPattern,
+    autoConnect: Boolean(input.autoConnect)
+  };
+}
+
+// Lenient variant used when importing a config file from another machine: the
+// private key is never exported, so a missing key file must not block the import.
+function sanitizeHostRecord(input) {
+  if (!input || typeof input !== 'object') throw new Error('主机记录无效');
+  const host = cleanHost(input.host);
+  const port = parsePort(input.port ?? 22, 'SSH 端口');
+  const username = cleanUsername(input.username);
+  const jump = cleanJump(input.jump);
+  const authType = ['key', 'agent'].includes(String(input.authType)) ? String(input.authType) : 'agent';
+  const keyPath = authType === 'key' ? String(input.keyPath || '').trim() : '';
   let gpuUserPattern = String(input.gpuUserPattern || '').trim();
   if (gpuUserPattern) {
     if (gpuUserPattern.length > 200) throw new Error('用户名匹配正则过长');
@@ -251,8 +338,8 @@ function buildBaseSshArgs(host, knownHostsPath) {
   return args;
 }
 
-function buildMonitorArgs(host, knownHostsPath) {
-  return [...buildBaseSshArgs(host, knownHostsPath), sshDestination(host), MONITOR_SCRIPT];
+function buildMonitorArgs(host, knownHostsPath, intervalSeconds = DEFAULT_REFRESH_SECONDS) {
+  return [...buildBaseSshArgs(host, knownHostsPath), sshDestination(host), buildMonitorScript(intervalSeconds)];
 }
 
 function buildTestArgs(host, knownHostsPath) {
@@ -347,6 +434,7 @@ function parseMetricsBlock(lines, previousCpu) {
     load: [],
     uptimeSeconds: null,
     memory: null,
+    disks: [],
     gpus: [],
     processes: [],
     supported: true
@@ -373,6 +461,27 @@ function parseMetricsBlock(lines, previousCpu) {
     } else if (line.startsWith('DFD_UPTIME ')) {
       const seconds = Number(line.slice(11).trim());
       if (Number.isFinite(seconds)) result.uptimeSeconds = seconds;
+    } else if (line.startsWith('DFD_DISK ')) {
+      const fields = line.slice(9).split('\t').map((part) => part.trim());
+      if (fields.length >= 7) {
+        const type = fields[1].toLowerCase();
+        const totalKb = Number(fields[2]);
+        const usedKb = Number(fields[3]);
+        const availableKb = Number(fields[4]);
+        const percent = Number(String(fields[5]).replace('%', ''));
+        const mount = fields.slice(6).join(' ');
+        if (!IGNORED_FS_TYPES.has(type) && Number.isFinite(totalKb) && totalKb > 0 && mount) {
+          result.disks.push({
+            filesystem: fields[0],
+            type,
+            mount,
+            totalBytes: totalKb * 1024,
+            usedBytes: (Number.isFinite(usedKb) ? usedKb : 0) * 1024,
+            availableBytes: (Number.isFinite(availableKb) ? availableKb : 0) * 1024,
+            percent: Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : Math.round(usedKb / totalKb * 100)
+          });
+        }
+      }
     } else if (line.startsWith('DFD_TEMP ')) {
       const payload = line.slice(9);
       const sep = payload.indexOf('|');
@@ -402,6 +511,23 @@ function parseMetricsBlock(lines, previousCpu) {
         }
       }
     }
+  }
+
+  if (result.disks.length) {
+    const byFilesystem = new Map();
+    const unique = [];
+    for (const disk of result.disks) {
+      const existing = byFilesystem.get(disk.filesystem);
+      if (!existing) {
+        byFilesystem.set(disk.filesystem, disk);
+        unique.push(disk);
+      } else if (disk.mount.length < existing.mount.length) {
+        const index = unique.indexOf(existing);
+        if (index >= 0) unique[index] = disk;
+        byFilesystem.set(disk.filesystem, disk);
+      }
+    }
+    result.disks = unique.sort((a, b) => a.mount.localeCompare(b.mount));
   }
 
   if (result.processes.length) {
@@ -449,6 +575,12 @@ function parseMetricsBlock(lines, previousCpu) {
 module.exports = {
   MONITOR_INTERVAL,
   MONITOR_SCRIPT,
+  DEFAULT_REFRESH_SECONDS,
+  normalizeRefreshInterval,
+  buildMonitorScript,
+  DEFAULT_TEMP_THEME,
+  normalizeTempTheme,
+  sanitizeHostRecord,
   expandHome,
   parseJumpSpec,
   normalizeKnownHostKey,

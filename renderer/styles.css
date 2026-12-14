@@ -331,13 +331,16 @@ body[data-page="notes"] .notes-page { display: grid; }
 .ssh-sidebar { min-width: 0; padding-right: 18px; border-right: 1px solid var(--line); }
 .ssh-sidebar-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
 .ssh-sidebar-head h2 { margin: 0; font-size: 20px; letter-spacing: -.5px; }
+.ssh-sidebar-actions { display: flex; align-items: center; gap: 10px; }
+.ssh-refresh-control { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 10px; white-space: nowrap; }
+.ssh-refresh-control select { height: 28px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--paper); color: var(--ink); font-size: 10px; }
 .primary-button.small, .secondary-button.small { height: 30px; padding: 0 10px; font-size: 10px; }
 .ssh-availability { margin-bottom: 12px; padding: 10px; border-left: 3px solid var(--orange); border-radius: 0 6px 6px 0; background: var(--orange-soft); color: #805844; font-size: 10px; line-height: 1.6; }
 .ssh-host-list { display: flex; flex-direction: column; gap: 6px; }
 .ssh-host-empty { padding: 14px 10px; border: 1px dashed var(--line-strong); border-radius: 8px; color: var(--muted); font-size: 10px; line-height: 1.6; }
 .ssh-host-item {
   display: grid;
-  grid-template-columns: 8px minmax(0, 1fr) auto;
+  grid-template-columns: 8px minmax(0, 1fr) auto auto auto;
   align-items: center;
   gap: 9px;
   width: 100%;
@@ -356,6 +359,9 @@ body[data-page="notes"] .notes-page { display: grid; }
 .ssh-host-copy strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
 .ssh-host-copy small { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 10px; }
 .ssh-host-status { color: var(--muted); font-size: 9px; }
+.ssh-host-load { min-width: 30px; color: var(--muted); font-size: 9.5px; font-weight: 700; font-variant-numeric: tabular-nums; text-align: right; }
+.ssh-drag-grip { color: var(--line-strong); cursor: grab; font-size: 11px; letter-spacing: -2px; user-select: none; padding: 0 2px; }
+.ssh-drag-grip:active { cursor: grabbing; }
 .status-dot.online { background: var(--green); box-shadow: 0 0 0 3px rgba(38, 132, 97, .12); }
 .status-dot.connecting { background: var(--orange); animation: pulse 1s ease-in-out infinite; }
 .status-dot.error { background: var(--red); }
@@ -390,7 +396,7 @@ body[data-page="notes"] .notes-page { display: grid; }
 .ssh-status-line { display: flex; align-items: center; gap: 7px; margin: 8px 0 16px; color: var(--muted); font-size: 11px; }
 .ssh-host-meta { margin-left: auto; font-size: 10px; }
 
-.ssh-metrics { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin-bottom: 20px; }
+.ssh-metrics { display: grid; grid-template-columns: 1fr; gap: 10px; margin-bottom: 20px; }
 .metric-card { padding: 15px 16px; border: 1px solid var(--line); border-radius: var(--radius-medium); background: linear-gradient(180deg, rgba(255, 255, 255, .96) 0%, rgba(248, 251, 252, .92) 100%); box-shadow: 0 1px 2px rgba(18, 39, 54, .03), 0 8px 22px rgba(18, 39, 54, .04); }
 .metric-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .metric-head span { color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .04em; }
@@ -410,6 +416,21 @@ body[data-page="notes"] .notes-page { display: grid; }
 .gpu-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .gpu-head strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; }
 .gpu-temp, .metric-temp { flex: 0 0 auto; padding: 2px 7px; border-radius: 999px; background: #edf3f6; color: #54707f; font-size: 9.5px; font-variant-numeric: tabular-nums; }
+.status-card { padding: 16px 18px; }
+.status-rings { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+.status-ring { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 6px 4px; border-radius: 10px; }
+.status-ring small { color: var(--muted); font-size: 10px; text-align: center; }
+.ring-body { display: flex; align-items: center; justify-content: center; }
+.ring { position: relative; display: inline-block; }
+.ring svg { display: block; }
+.ring-text { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; font-size: 19px; font-weight: 720; letter-spacing: -.6px; font-variant-numeric: tabular-nums; }
+.ring-labeled .ring-text { flex-direction: column; gap: 1px; font-size: 17px; }
+.ring-value { font: inherit; }
+.ring-label { color: var(--muted); font-size: 9.5px; font-weight: 600; letter-spacing: 0; }
+.ring > .metric-temp { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); padding: 1px 6px; font-size: 8.5px; z-index: 1; }
+.ring-small .ring-text { font-size: 7.5px; font-weight: 750; letter-spacing: 0; }
+.disk-card { cursor: pointer; transition: background .15s ease, box-shadow .15s ease; }
+.disk-card:hover, .disk-card:focus-visible { background: #f5f8ff; box-shadow: inset 0 0 0 1px var(--cobalt); }
 .gpu-row { display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 10px; margin-top: 8px; }
 .gpu-label { color: var(--muted); font-size: 9px; font-weight: 650; white-space: nowrap; }
 .gpu-row .metric-track { margin: 0; height: 6px; }
@@ -425,6 +446,21 @@ body[data-page="notes"] .notes-page { display: grid; }
 .gpu-process-name strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; }
 .gpu-process-name span { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 9.5px; }
 .gpu-process-empty { padding: 22px; border: 1px dashed var(--line-strong); border-radius: 8px; color: var(--muted); font-size: 11px; text-align: center; }
+.temp-theme-modal { padding: 26px; width: min(520px, calc(100vw - 40px)); }
+.temp-theme-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 14px; }
+.temp-theme-grid label { display: flex; flex-direction: column; gap: 6px; font-size: 11px; font-weight: 700; }
+.temp-theme-grid input[type="color"] { width: 100%; height: 34px; padding: 3px; border: 1px solid var(--line-strong); border-radius: 7px; background: var(--paper); }
+.disk-modal { padding: 26px; width: min(680px, calc(100vw - 40px)); }
+.disk-list { display: flex; flex-direction: column; gap: 8px; max-height: 50vh; overflow-y: auto; }
+.disk-row { display: grid; grid-template-columns: 170px minmax(0, 1fr) 130px; gap: 14px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafb; }
+.disk-path { min-width: 0; }
+.disk-path strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; }
+.disk-path span { display: block; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 9.5px; }
+.disk-track { height: 6px; overflow: hidden; border-radius: 3px; background: #e3eaef; }
+.disk-fill { height: 100%; border-radius: inherit; }
+.disk-usage { text-align: right; font-size: 10px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.disk-usage small { display: block; margin-top: 2px; color: var(--muted); font-size: 9px; }
+.disk-empty { padding: 22px; border: 1px dashed var(--line-strong); border-radius: 8px; color: var(--muted); font-size: 11px; text-align: center; }
 .metric-note { grid-column: 1 / -1; padding: 10px; border-left: 3px solid var(--orange); border-radius: 0 6px 6px 0; background: var(--orange-soft); color: #805844; font-size: 10px; }
 .metric-note[hidden] { display: none; }
 
@@ -432,6 +468,7 @@ body[data-page="notes"] .notes-page { display: grid; }
 .ssh-forward-heading { align-items: center; }
 .ssh-forward-heading-actions { display: flex; align-items: center; gap: 10px; }
 .ssh-forward-heading-actions span { color: var(--muted); font-size: 10px; }
+.quick-forward-input { width: 76px; height: 30px; padding: 0 8px; font-size: 10.5px; }
 .ssh-forward-list { display: flex; flex-direction: column; gap: 7px; }
 .ssh-forward-empty { padding: 14px; border: 1px dashed var(--line-strong); border-radius: 8px; color: var(--muted); font-size: 11px; text-align: center; }
 .ssh-forward-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; background: rgba(255, 255, 255, .78); }
@@ -486,7 +523,7 @@ select { width: 100%; height: 38px; padding: 0 10px; border: 1px solid var(--lin
 
 @media (max-width: 900px) {
   .ssh-page { grid-template-columns: 210px minmax(0, 1fr); gap: 16px; }
-  .ssh-metrics { grid-template-columns: 1fr; }
+  .status-rings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .ssh-detail-header { align-items: flex-start; flex-direction: column; }
 }
 @media (max-width: 680px) {

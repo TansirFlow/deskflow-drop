@@ -32,6 +32,9 @@ const els = {
   pageTabs: document.querySelectorAll('.page-tab'),
   addSshHostButton: $('#addSshHostButton'),
   sshEmptyAddButton: $('#sshEmptyAddButton'),
+  exportSshConfigButton: $('#exportSshConfigButton'),
+  importSshConfigButton: $('#importSshConfigButton'),
+  sshRefreshSelect: $('#sshRefreshSelect'),
   sshAvailability: $('#sshAvailability'),
   sshHostList: $('#sshHostList'),
   sshEmpty: $('#sshEmpty'),
@@ -41,18 +44,25 @@ const els = {
   sshConnectButton: $('#sshConnectButton'),
   sshEditHostButton: $('#sshEditHostButton'),
   sshDeleteHostButton: $('#sshDeleteHostButton'),
+  tempThemeButton: $('#tempThemeButton'),
   sshHostError: $('#sshHostError'),
   sshResetHostKeyButton: $('#sshResetHostKeyButton'),
   sshStatusDot: $('#sshStatusDot'),
   sshStatusText: $('#sshStatusText'),
   sshHostMeta: $('#sshHostMeta'),
-  sshCpuValue: $('#sshCpuValue'),
+  sshLoadRing: $('#sshLoadRing'),
+  sshLoadDetail: $('#sshLoadDetail'),
+  sshCpuRing: $('#sshCpuRing'),
   sshCpuTemp: $('#sshCpuTemp'),
-  sshCpuFill: $('#sshCpuFill'),
   sshCpuDetail: $('#sshCpuDetail'),
-  sshMemoryValue: $('#sshMemoryValue'),
-  sshMemoryFill: $('#sshMemoryFill'),
+  sshMemoryRing: $('#sshMemoryRing'),
   sshMemoryDetail: $('#sshMemoryDetail'),
+  sshDiskCard: $('#sshDiskCard'),
+  sshDiskRing: $('#sshDiskRing'),
+  sshDiskDetail: $('#sshDiskDetail'),
+  diskDialog: $('#diskDialog'),
+  diskMeta: $('#diskMeta'),
+  diskList: $('#diskList'),
   sshGpuCard: $('#sshGpuCard'),
   sshGpuValue: $('#sshGpuValue'),
   sshGpuColumnsSelect: $('#sshGpuColumnsSelect'),
@@ -60,6 +70,16 @@ const els = {
   sshMetricNote: $('#sshMetricNote'),
   sshForwardCount: $('#sshForwardCount'),
   addSshForwardButton: $('#addSshForwardButton'),
+  quickForwardPort: $('#quickForwardPort'),
+  quickForwardButton: $('#quickForwardButton'),
+  tempThemeDialog: $('#tempThemeDialog'),
+  tempWarnAt: $('#tempWarnAt'),
+  tempDangerAt: $('#tempDangerAt'),
+  tempNormalColor: $('#tempNormalColor'),
+  tempWarnColor: $('#tempWarnColor'),
+  tempDangerColor: $('#tempDangerColor'),
+  tempThemeError: $('#tempThemeError'),
+  tempThemeSaveButton: $('#tempThemeSaveButton'),
   sshForwardList: $('#sshForwardList'),
   sshHostDialog: $('#sshHostDialog'),
   sshHostForm: $('#sshHostForm'),
@@ -134,11 +154,13 @@ let state = {
   connecting: false,
   transfers: [],
   sshAvailable: false,
+  sshRefreshSeconds: 3,
   sshHosts: [],
   sshForwards: [],
   appVersion: '',
   update: null,
-  gpuColumns: 0
+  gpuColumns: 0,
+  tempTheme: { warnAt: 65, dangerAt: 80, normal: '#268461', warn: '#f4773c', danger: '#c64b42' }
 };
 let dragDepth = 0;
 let manualMode = false;
@@ -545,8 +567,16 @@ function sshStatusLabel(status) {
 }
 
 function renderSsh() {
+  syncSshRefreshSelect();
   renderSshHosts();
   renderSshDetail();
+}
+
+function syncSshRefreshSelect() {
+  const seconds = Number(state.sshRefreshSeconds) || 3;
+  if (els.sshRefreshSelect.value !== String(seconds)) {
+    els.sshRefreshSelect.value = String(seconds);
+  }
 }
 
 function renderSshHosts() {
@@ -580,21 +610,36 @@ function renderSshHosts() {
     const address = document.createElement('small');
     address.textContent = `${host.username ? `${host.username}@` : ''}${host.host}:${host.port}`;
     copy.append(name, address);
+    const composite = compositeLoad(host.metrics);
+    const load = document.createElement('span');
+    load.className = 'ssh-host-load';
+    if (composite === null) {
+      load.textContent = '—';
+    } else {
+      load.textContent = `${Math.round(composite)}%`;
+      load.style.color = ringColor(composite);
+      load.title = `综合负载 ${Math.round(composite)}%`;
+    }
     const status = document.createElement('span');
     status.className = 'ssh-host-status';
     status.textContent = sshStatusLabel(host.status);
-    item.append(dot, copy, status);
+    const grip = document.createElement('span');
+    grip.className = 'ssh-drag-grip';
+    grip.textContent = '⋮⋮';
+    grip.title = '拖动排序';
+    grip.draggable = true;
+    item.append(dot, copy, load, status, grip);
     item.addEventListener('click', () => {
       sshSelectedId = host.id;
       renderSsh();
     });
-    item.draggable = true;
-    item.addEventListener('dragstart', (event) => {
+    grip.addEventListener('click', (event) => event.stopPropagation());
+    grip.addEventListener('dragstart', (event) => {
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData('application/x-deskflow-host', host.id);
       item.classList.add('is-dragging');
     });
-    item.addEventListener('dragend', () => {
+    grip.addEventListener('dragend', () => {
       item.classList.remove('is-dragging');
       for (const node of els.sshHostList.querySelectorAll('.is-drop-target')) {
         node.classList.remove('is-drop-target');
@@ -660,27 +705,191 @@ function updateSshStatus(host) {
   els.sshConnectButton.disabled = !state.sshAvailable && !['online', 'connecting'].includes(host.status);
   els.sshConnectButton.title = state.sshAvailable ? '' : '未找到 ssh 命令';
   els.addSshForwardButton.disabled = false;
+  els.quickForwardButton.disabled = host.status !== 'online';
+  els.quickForwardPort.disabled = host.status !== 'online';
+}
+
+function hexToRgba(hex, alpha) {
+  const text = String(hex || '').replace('#', '');
+  if (text.length !== 6) return 'transparent';
+  const value = Number.parseInt(text, 16);
+  if (!Number.isFinite(value)) return 'transparent';
+  const red = (value >> 16) & 255;
+  const green = (value >> 8) & 255;
+  const blue = value & 255;
+  return `rgba(${red}, ${green}, ${blue}, ${alpha})`;
+}
+
+function tempColorFor(value) {
+  if (!Number.isFinite(value)) return null;
+  const theme = state.tempTheme || {};
+  const dangerAt = Number(theme.dangerAt) || 80;
+  const warnAt = Number(theme.warnAt) || 65;
+  if (value >= dangerAt) return theme.danger || '#c64b42';
+  if (value >= warnAt) return theme.warn || '#f4773c';
+  return theme.normal || '#268461';
+}
+
+function paintTempPill(element, value) {
+  const color = tempColorFor(value);
+  if (!color) {
+    element.style.color = '';
+    element.style.background = '';
+    return;
+  }
+  element.style.color = color;
+  element.style.background = hexToRgba(color, 0.14);
+}
+
+function openTempThemeDialog() {
+  const theme = state.tempTheme || {};
+  els.tempWarnAt.value = theme.warnAt ?? 65;
+  els.tempDangerAt.value = theme.dangerAt ?? 80;
+  els.tempNormalColor.value = theme.normal || '#268461';
+  els.tempWarnColor.value = theme.warn || '#f4773c';
+  els.tempDangerColor.value = theme.danger || '#c64b42';
+  els.tempThemeError.textContent = '';
+  els.tempThemeDialog.showModal();
+}
+
+function compositeLoad(metrics) {
+  if (!metrics) return null;
+  const parts = [];
+  if (Number.isFinite(metrics.cpuPercent)) parts.push(metrics.cpuPercent);
+  if (metrics.memory && Number.isFinite(metrics.memory.percent)) parts.push(metrics.memory.percent);
+  const disks = metrics.disks || [];
+  if (disks.length) parts.push(Math.max(...disks.map((disk) => disk.percent || 0)));
+  if (!parts.length) return null;
+  return parts.reduce((sum, value) => sum + value, 0) / parts.length;
+}
+
+const RING_REFS = new WeakMap();
+
+function ringColor(percent) {
+  const value = Math.max(0, Math.min(100, Number(percent) || 0));
+  const hue = Math.round(120 - 1.2 * value);
+  return `hsl(${hue}, 68%, 42%)`;
+}
+
+function ensureRing(container, size) {
+  const existing = RING_REFS.get(container);
+  if (existing) return existing;
+  const stroke = size >= 60 ? 9 : 4;
+  const radius = (size - stroke) / 2;
+  const center = size / 2;
+  const circumference = 2 * Math.PI * radius;
+  const namespace = 'http://www.w3.org/2000/svg';
+  container.classList.add('ring');
+  container.style.width = `${size}px`;
+  container.style.height = `${size}px`;
+  const svg = document.createElementNS(namespace, 'svg');
+  svg.setAttribute('viewBox', `0 0 ${size} ${size}`);
+  svg.setAttribute('width', String(size));
+  svg.setAttribute('height', String(size));
+  const track = document.createElementNS(namespace, 'circle');
+  track.setAttribute('cx', String(center));
+  track.setAttribute('cy', String(center));
+  track.setAttribute('r', String(radius));
+  track.setAttribute('fill', 'none');
+  track.setAttribute('stroke', '#e3eaef');
+  track.setAttribute('stroke-width', String(stroke));
+  const value = document.createElementNS(namespace, 'circle');
+  value.setAttribute('cx', String(center));
+  value.setAttribute('cy', String(center));
+  value.setAttribute('r', String(radius));
+  value.setAttribute('fill', 'none');
+  value.setAttribute('stroke-width', String(stroke));
+  value.setAttribute('stroke-linecap', 'round');
+  value.setAttribute('stroke-dasharray', String(circumference));
+  value.setAttribute('stroke-dashoffset', String(circumference));
+  value.setAttribute('transform', `rotate(-90 ${center} ${center})`);
+  svg.append(track, value);
+  const text = document.createElement('span');
+  text.className = 'ring-text';
+  const valueText = document.createElement('span');
+  valueText.className = 'ring-value';
+  const labelText = document.createElement('span');
+  labelText.className = 'ring-label';
+  labelText.hidden = true;
+  text.append(valueText, labelText);
+  container.append(svg, text);
+  const refs = { value, text, valueText, labelText, circumference };
+  RING_REFS.set(container, refs);
+  return refs;
+}
+
+function updateRing(container, percent, options = {}) {
+  if (!container) return;
+  const size = options.size || 96;
+  const refs = ensureRing(container, size);
+  const has = Number.isFinite(percent);
+  const value = has ? Math.max(0, Math.min(100, percent)) : 0;
+  refs.value.setAttribute('stroke-dashoffset', String(refs.circumference * (1 - value / 100)));
+  const color = has ? ringColor(value) : '#aabdc8';
+  refs.value.setAttribute('stroke', color);
+  refs.valueText.textContent = has ? `${Math.round(value)}%` : '—';
+  refs.valueText.style.color = has ? color : '';
+  const label = String(options.label || '');
+  refs.labelText.textContent = label;
+  refs.labelText.hidden = !label;
+  container.classList.toggle('ring-labeled', Boolean(label));
+  container.title = options.title || '';
 }
 
 function updateMetricCards(metrics) {
   const supported = !metrics || metrics.supported !== false;
   const cpu = metrics?.cpuPercent;
-  els.sshCpuValue.textContent = !metrics ? '—' : Number.isFinite(cpu) ? `${cpu.toFixed(0)}%` : supported ? '采样中…' : '—';
-  els.sshCpuFill.style.width = Number.isFinite(cpu) ? `${Math.max(0, Math.min(100, cpu))}%` : '0%';
+  const memory = metrics?.memory;
+  const disks = metrics?.disks || [];
+  const diskMax = disks.length ? Math.max(...disks.map((disk) => disk.percent || 0)) : null;
+
+  const composite = compositeLoad(metrics);
+  updateRing(els.sshLoadRing, composite, {
+    size: 108,
+    label: '负载',
+    title: metrics
+      ? `综合负载 ${composite === null ? '—' : `${Math.round(composite)}%`}\nCPU ${Number.isFinite(cpu) ? `${cpu.toFixed(0)}%` : '—'} · 内存 ${memory ? `${memory.percent.toFixed(0)}%` : '—'} · 硬盘 ${diskMax === null ? '—' : `${Math.round(diskMax)}%`}`
+      : ''
+  });
+  const loadStatus = composite === null
+    ? '暂无数据'
+    : composite < 50 ? '运行流畅' : composite < 80 ? '运行繁忙' : '负载较高';
+  els.sshLoadDetail.textContent = !metrics
+    ? '连接后显示实时指标'
+    : supported ? loadStatus : '当前仅支持 Linux 指标';
+
+  updateRing(els.sshCpuRing, Number.isFinite(cpu) ? cpu : null, {
+    size: 108,
+    label: 'CPU',
+    title: Number.isFinite(cpu) ? `CPU 使用率 ${cpu.toFixed(0)}%` : ''
+  });
   const cpuTemp = metrics?.cpuTemperatureC;
   els.sshCpuTemp.hidden = !Number.isFinite(cpuTemp);
   if (Number.isFinite(cpuTemp)) els.sshCpuTemp.textContent = `${cpuTemp}°C`;
+  paintTempPill(els.sshCpuTemp, cpuTemp);
   const load = metrics?.load?.length ? metrics.load.map((value) => value.toFixed(2)).join(' / ') : '—';
   els.sshCpuDetail.textContent = !metrics
     ? '连接后显示实时指标'
     : supported ? `${metrics.cores || '—'} 核 · load ${load}` : '当前仅支持 Linux 指标';
 
-  const memory = metrics?.memory;
-  els.sshMemoryValue.textContent = memory ? `${memory.percent.toFixed(0)}%` : '—';
-  els.sshMemoryFill.style.width = memory ? `${Math.max(0, Math.min(100, memory.percent))}%` : '0%';
+  updateRing(els.sshMemoryRing, memory && Number.isFinite(memory.percent) ? memory.percent : null, {
+    size: 108,
+    label: '内存',
+    title: memory ? `内存 ${memory.percent.toFixed(0)}%` : ''
+  });
   els.sshMemoryDetail.textContent = memory
     ? `${formatBytes(memory.usedBytes)} / ${formatBytes(memory.totalBytes)}`
     : '连接后显示实时指标';
+
+  const maxDisk = disks.reduce((best, disk) => (!best || (disk.percent || 0) > (best.percent || 0) ? disk : best), null);
+  updateRing(els.sshDiskRing, diskMax, {
+    size: 108,
+    label: maxDisk ? maxDisk.mount : '硬盘',
+    title: disks.length ? disks.map((disk) => `${disk.mount} ${Math.round(disk.percent)}%`).join('\n') : ''
+  });
+  els.sshDiskDetail.textContent = maxDisk
+    ? `${formatBytes(maxDisk.usedBytes)} / ${formatBytes(maxDisk.totalBytes)} · ${disks.length} 块`
+    : metrics ? '没有检测到硬盘信息' : '连接后显示实时指标';
 
   const gpus = metrics?.gpus || [];
   els.sshGpuCard.hidden = gpus.length === 0;
@@ -690,6 +899,7 @@ function updateMetricCards(metrics) {
   els.sshMetricNote.hidden = !metrics || supported;
   if (metrics && !supported) els.sshMetricNote.textContent = '当前仅支持 Linux 主机的 /proc 指标。';
   if (els.gpuProcessDialog.open) renderGpuProcesses();
+  if (els.diskDialog.open) renderDiskDetails();
 }
 
 function createGpuCard(gpu) {
@@ -728,6 +938,56 @@ function processAccount(host, proc) {
     }
   } catch {}
   return { label: raw, title: proc.cwd ? `目录：${proc.cwd}` : '' };
+}
+
+function openDiskDialog() {
+  if (!selectedSshHost()) return;
+  if (!els.diskDialog.open) els.diskDialog.showModal();
+  renderDiskDetails();
+}
+
+function renderDiskDetails() {
+  const host = selectedSshHost();
+  const disks = host?.metrics?.disks || [];
+  els.diskMeta.textContent = host
+    ? disks.length ? `${host.name} · ${disks.length} 块硬盘` : `${host.name} · 没有检测到硬盘信息`
+    : '';
+  els.diskList.replaceChildren();
+  if (!disks.length) {
+    const empty = document.createElement('div');
+    empty.className = 'disk-empty';
+    empty.textContent = host ? '没有检测到硬盘信息（或主机未连接）' : '请先选择主机';
+    els.diskList.append(empty);
+    return;
+  }
+  for (const disk of disks) {
+    const row = document.createElement('div');
+    row.className = 'disk-row';
+    const pathCell = document.createElement('div');
+    pathCell.className = 'disk-path';
+    const mount = document.createElement('strong');
+    mount.textContent = disk.mount;
+    mount.title = disk.mount;
+    const meta = document.createElement('span');
+    meta.textContent = `${disk.filesystem} · ${disk.type}`;
+    meta.title = meta.textContent;
+    pathCell.append(mount, meta);
+    const track = document.createElement('div');
+    track.className = 'disk-track';
+    const fill = document.createElement('div');
+    fill.className = 'disk-fill';
+    fill.style.width = `${Math.max(0, Math.min(100, disk.percent || 0))}%`;
+    fill.style.background = ringColor(disk.percent || 0);
+    track.append(fill);
+    const usage = document.createElement('div');
+    usage.className = 'disk-usage';
+    usage.textContent = `${Math.round(disk.percent || 0)}%`;
+    const detail = document.createElement('small');
+    detail.textContent = `${formatBytes(disk.usedBytes)} / ${formatBytes(disk.totalBytes)}`;
+    usage.append(detail);
+    row.append(pathCell, track, usage);
+    els.diskList.append(row);
+  }
 }
 
 function openGpuProcessDialog(index) {
@@ -796,6 +1056,7 @@ function updateGpuCard(item, gpu) {
     refs.name.title = gpu.name;
   }
   refs.temperature.textContent = Number.isFinite(gpu.temperature) ? `${gpu.temperature}°C` : '—';
+  paintTempPill(refs.temperature, gpu.temperature);
   const hasUtil = Number.isFinite(gpu.utilization);
   const utilPercent = hasUtil ? Math.max(0, Math.min(100, gpu.utilization)) : 0;
   refs.utilFill.style.width = `${utilPercent}%`;
@@ -904,6 +1165,8 @@ function renderSshForwards(host) {
     status.className = `ssh-forward-status ${rule.status}`;
     status.textContent = statusNames[rule.status] || rule.status;
     const active = ['running', 'starting'].includes(rule.status);
+    const localHost = ['0.0.0.0', '::', '[::]'].includes(rule.bindHost) ? '127.0.0.1' : rule.bindHost;
+    const localAddress = `${localHost}:${rule.bindPort}`;
     const toggle = document.createElement('button');
     toggle.type = 'button';
     toggle.className = 'row-button';
@@ -931,7 +1194,33 @@ function renderSshForwards(host) {
         toast('转发规则已删除');
       } catch (error) { toast(error.message, 'error'); }
     });
-    actions.append(status, toggle, edit, remove);
+    if (rule.direction === 'local') {
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'row-button';
+      copy.textContent = '复制';
+      copy.title = `复制 ${localAddress}`;
+      copy.addEventListener('click', async () => {
+        try {
+          await navigator.clipboard.writeText(localAddress);
+          toast(`已复制 ${localAddress}`, 'success');
+        } catch {
+          toast('无法访问剪贴板', 'error');
+        }
+      });
+      const open = document.createElement('button');
+      open.type = 'button';
+      open.className = 'row-button';
+      open.textContent = '打开';
+      open.title = `在浏览器打开 http://${localAddress}`;
+      open.disabled = !active;
+      open.addEventListener('click', () => {
+        api.openLocalUrl(`http://${localAddress}`).catch((error) => toast(error.message, 'error'));
+      });
+      actions.append(status, copy, open, toggle, edit, remove);
+    } else {
+      actions.append(status, toggle, edit, remove);
+    }
     row.append(main, actions);
     els.sshForwardList.append(row);
   }
@@ -1114,6 +1403,28 @@ function syncSshAuthUi() {
   els.sshKeyField.hidden = els.sshAuthType.value !== 'key';
 }
 
+async function quickAddForward() {
+  const host = selectedSshHost();
+  if (!host) return;
+  const port = Number(els.quickForwardPort.value);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    toast('请输入 1–65535 的端口', 'error');
+    els.quickForwardPort.focus();
+    return;
+  }
+  els.quickForwardButton.disabled = true;
+  try {
+    const result = await api.quickSshForward({ hostId: host.id, port });
+    els.quickForwardPort.value = '';
+    toast(`已启动：本机 127.0.0.1:${result.localPort} → 服务器 127.0.0.1:${result.serverPort}`, 'success');
+    renderSsh();
+  } catch (error) {
+    toast(error.message, 'error');
+  } finally {
+    els.quickForwardButton.disabled = false;
+  }
+}
+
 function openSshHostDialog(host = null) {
   sshEditingId = host?.id || '';
   els.sshHostDialogTitle.textContent = host ? '编辑 SSH 主机' : 'SSH 主机';
@@ -1200,8 +1511,10 @@ function sshForwardPayload() {
 function applySshUpdate(payload) {
   if (!payload || typeof payload !== 'object') return;
   state.sshAvailable = Boolean(payload.available);
+  if (payload.refreshSeconds) state.sshRefreshSeconds = payload.refreshSeconds;
   state.sshHosts = Array.isArray(payload.hosts) ? payload.hosts : [];
   state.sshForwards = Array.isArray(payload.forwards) ? payload.forwards : [];
+  syncSshRefreshSelect();
   renderSshHosts();
   maybePromptHostKey();
   if (document.body.dataset.page !== 'ssh') return;
@@ -1252,6 +1565,28 @@ function bindEvents() {
   $('#closeButton').addEventListener('click', () => api.close());
   els.addSshHostButton.addEventListener('click', () => openSshHostDialog());
   els.sshEmptyAddButton.addEventListener('click', () => openSshHostDialog());
+  els.exportSshConfigButton.addEventListener('click', async () => {
+    try {
+      const result = await api.exportSshConfig();
+      if (!result) return;
+      toast(`已导出 ${result.hosts} 台主机、${result.forwards} 条转发规则`, 'success');
+    } catch (error) { toast(error.message, 'error'); }
+  });
+  els.importSshConfigButton.addEventListener('click', async () => {
+    try {
+      const result = await api.importSshConfig();
+      if (!result) return;
+      const skipped = result.skippedHosts + result.skippedForwards;
+      toast(`已导入 ${result.hosts} 台主机、${result.forwards} 条规则${skipped ? `，跳过重复 ${skipped} 项` : ''}`, 'success');
+      renderSsh();
+    } catch (error) { toast(error.message, 'error'); }
+  });
+  els.sshRefreshSelect.addEventListener('change', async () => {
+    try {
+      await api.setSshRefresh(Number(els.sshRefreshSelect.value));
+      toast(`SSH 刷新频率已设为 ${els.sshRefreshSelect.value} 秒`, 'success');
+    } catch (error) { toast(error.message, 'error'); }
+  });
   els.sshAuthType.addEventListener('change', syncSshAuthUi);
   els.chooseSshKeyButton.addEventListener('click', async () => {
     try {
@@ -1440,6 +1775,40 @@ function bindEvents() {
     queueNotesSave(0);
   });
   els.addSshForwardButton.addEventListener('click', () => openSshForwardDialog());
+  els.quickForwardButton.addEventListener('click', quickAddForward);
+  els.quickForwardPort.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      quickAddForward();
+    }
+  });
+  els.tempThemeButton.addEventListener('click', openTempThemeDialog);
+  els.tempThemeSaveButton.addEventListener('click', async () => {
+    const warnAt = Number(els.tempWarnAt.value);
+    const dangerAt = Number(els.tempDangerAt.value);
+    if (!Number.isFinite(warnAt) || !Number.isFinite(dangerAt) || warnAt >= dangerAt) {
+      els.tempThemeError.textContent = '请填写阈值，并确保偏高阈值小于危险阈值';
+      return;
+    }
+    els.tempThemeSaveButton.disabled = true;
+    try {
+      const theme = await api.saveTempTheme({
+        warnAt,
+        dangerAt,
+        normal: els.tempNormalColor.value,
+        warn: els.tempWarnColor.value,
+        danger: els.tempDangerColor.value
+      });
+      state.tempTheme = theme;
+      els.tempThemeDialog.close();
+      updateSshMetrics();
+      toast('温度配色已保存', 'success');
+    } catch (error) {
+      els.tempThemeError.textContent = error.message;
+    } finally {
+      els.tempThemeSaveButton.disabled = false;
+    }
+  });
   els.sshGpuColumnsSelect.addEventListener('change', async () => {
     const columns = Number(els.sshGpuColumnsSelect.value) || 0;
     state.gpuColumns = columns;
@@ -1448,6 +1817,13 @@ function bindEvents() {
       await api.saveGpuColumns(columns);
     } catch (error) {
       toast(error.message, 'error');
+    }
+  });
+  els.sshDiskCard.addEventListener('click', openDiskDialog);
+  els.sshDiskCard.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ') {
+      event.preventDefault();
+      openDiskDialog();
     }
   });
   els.sshForwardDirection.addEventListener('change', updateSshForwardHint);

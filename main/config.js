@@ -21,6 +21,13 @@ function defaultConfig(dataDir) {
     notes: '',
     updateProxy: '',
     gpuColumns: 0,
+    tempTheme: {
+      warnAt: 65,
+      dangerAt: 80,
+      normal: '#268461',
+      warn: '#f4773c',
+      danger: '#c64b42'
+    },
     sshHosts: [],
     sshForwards: []
   };

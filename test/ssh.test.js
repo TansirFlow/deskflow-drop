@@ -40,6 +40,10 @@ test('parseMetricsBlock computes CPU delta, memory usage and GPU details', () =>
     'DFD_TEMP acpitz|42000',
     'DFD_TEMP x86_pkg_temp|61000',
     'DFD_TEMP bogus|n/a',
+    'DFD_DISK /dev/sda1\text4\t1000000\t450000\t550000\t45%\t/',
+    'DFD_DISK tmpfs\ttmpfs\t1000\t10\t990\t1%\t/run',
+    'DFD_DISK /dev/sdb1\txfs\t2000000\t1600000\t400000\t80%\t/data',
+    'DFD_DISK /dev/sdb1\txfs\t2000000\t1600000\t400000\t80%\t/data/very/long/bind/path',
     'DFD_GPU 0, GPU-abc-123, 60, 1000, 24000, 55, NVIDIA GeForce RTX 3090',
     'DFD_PROC 4242\tGPU-abc-123\t1000\tpython train.py\troot\t/home/alice/robot\tpython train.py --gpu 0',
     'DFD_END'
@@ -47,6 +51,11 @@ test('parseMetricsBlock computes CPU delta, memory usage and GPU details', () =>
   assert.equal(first.metrics.cpuPercent, null);
   assert.equal(first.metrics.cores, 16);
   assert.equal(first.metrics.cpuTemperatureC, 61);
+  assert.equal(first.metrics.disks.length, 2);
+  assert.equal(first.metrics.disks[0].mount, '/');
+  assert.equal(first.metrics.disks[0].percent, 45);
+  assert.equal(first.metrics.disks[1].mount, '/data');
+  assert.equal(first.metrics.disks[1].usedBytes, 1600000 * 1024);
   assert.equal(first.metrics.memory.percent, 75);
   assert.equal(first.metrics.memory.usedBytes, 750 * 1024);
   assert.deepEqual(first.metrics.load, [1, 0.5, 0.25]);
@@ -362,4 +371,77 @@ test('reorderHosts persists the new order and ignores unknown ids', () => {
   const manager = new SshManager(store, { knownHostsPath: '/tmp/ssh_known_hosts_reorder' });
   manager.reorderHosts(['c', 'unknown', 'a']);
   assert.deepEqual(config.sshHosts.map((host) => host.id), ['c', 'a', 'b']);
+});
+
+test('normalizeTempTheme clamps thresholds and falls back for invalid colors', () => {
+  const { normalizeTempTheme } = require('../main/ssh-metrics');
+  const theme = normalizeTempTheme({ warnAt: 70, dangerAt: 60, normal: '#ABCDEF', warn: 'red', danger: '#123456' });
+  assert.equal(theme.dangerAt, 60);
+  assert.equal(theme.warnAt, 55);
+  assert.equal(theme.normal, '#abcdef');
+  assert.equal(theme.warn, '#f4773c');
+  assert.equal(theme.danger, '#123456');
+  assert.deepEqual(normalizeTempTheme(null), {
+    warnAt: 65,
+    dangerAt: 80,
+    normal: '#268461',
+    warn: '#f4773c',
+    danger: '#c64b42'
+  });
+});
+
+test('buildMonitorArgs uses the configured refresh interval', () => {
+  const { normalizeRefreshInterval } = require('../main/ssh-metrics');
+  const host = validateHostInput({ host: 'target.local', authType: 'agent' });
+  const args = buildMonitorArgs(host, '/tmp/kh', 10);
+  const script = args[args.length - 1];
+  assert.ok(script.includes('sleep 10'));
+  assert.ok(!script.includes('sleep 3'));
+  assert.equal(normalizeRefreshInterval(0), 1);
+  assert.equal(normalizeRefreshInterval(999), 60);
+  assert.equal(normalizeRefreshInterval('nope'), 3);
+});
+
+test('exportConfig excludes key material and importConfig merges with new ids', () => {
+  const config = { sshHosts: [], sshForwards: [] };
+  const store = { dataDir: '/tmp', config, update(patch) { Object.assign(config, patch); return config; } };
+  const manager = new SshManager(store, { knownHostsPath: '/tmp/kh-export' });
+  const agentHost = manager.saveHost({
+    name: 'Agent Host', host: 'agent.local', port: 22, username: 'me',
+    authType: 'agent', gpuUserPattern: '^/home/([^/]+)/', autoConnect: true
+  });
+  manager.saveHost({
+    name: 'Key Host', host: 'key.local', port: 22, username: 'me',
+    authType: 'key', keyPath: KEY_FILE
+  });
+  manager.saveForward({
+    hostId: agentHost.id, name: 'web', direction: 'local',
+    bindHost: '127.0.0.1', bindPort: 18080, targetHost: '127.0.0.1', targetPort: 6006, autoStart: true
+  });
+
+  const exported = manager.exportConfig();
+  assert.equal(exported.kind, 'ssh-config');
+  assert.equal(exported.hosts.length, 2);
+  assert.equal(exported.forwards.length, 1);
+  const text = JSON.stringify(exported);
+  assert.ok(!/PRIVATE KEY|BEGIN OPENSSH/.test(text));
+  assert.equal(exported.hosts.find((host) => host.name === 'Key Host').keyPath, KEY_FILE);
+  assert.equal(exported.hosts.find((host) => host.name === 'Agent Host').gpuUserPattern, '^/home/([^/]+)/');
+
+  const config2 = { sshHosts: [], sshForwards: [] };
+  const store2 = { dataDir: '/tmp', config: config2, update(patch) { Object.assign(config2, patch); return config2; } };
+  const manager2 = new SshManager(store2, { knownHostsPath: '/tmp/kh-import' });
+  const summary = manager2.importConfig(exported);
+  assert.deepEqual(summary, { hosts: 2, forwards: 1, skippedHosts: 0, skippedForwards: 0 });
+  const importedAgent = config2.sshHosts.find((host) => host.name === 'Agent Host');
+  assert.ok(importedAgent && importedAgent.id !== agentHost.id);
+  assert.equal(importedAgent.autoConnect, true);
+  assert.equal(config2.sshForwards[0].hostId, importedAgent.id);
+  assert.equal(config2.sshForwards[0].targetPort, 6006);
+
+  const again = manager2.importConfig(exported);
+  assert.deepEqual(again, { hosts: 0, forwards: 0, skippedHosts: 2, skippedForwards: 1 });
+
+  const lenient = manager2.importConfig({ hosts: [{ id: 'x', host: 'nokey.local', authType: 'key', keyPath: '/no/such/key' }], forwards: [] });
+  assert.equal(lenient.hosts, 1);
 });
