@@ -131,6 +131,14 @@ CPU 温度读取远端 `/sys/class/thermal`；部分虚拟机或容器没有温�
 
 ## 打包
 
+### 自动发布（GitHub Actions）
+
+推送 `v*` 标签（例如 `v1.9.0`）会触发 `.github/workflows/release.yml`：在 GitHub 托管的 macOS / Windows Runner 上运行测试、构建三个安装包，生成 `SHA256SUMS` 并自动创建同名 GitHub Release。也可以在 Actions 页面手动触发（只构建，不发版）。
+
+- 打标签前先把 `package.json` 的 `version` 改成与标签一致（工作流会校验）；
+- 发布说明可选：在 `docs/releases/v<版本>.md` 放正文，存在则作为 Release 说明，否则使用 GitHub 自动生成的说明；
+- 广告安装包命名统一为连字符形式（`DeskFlow-Drop-Setup-<版本>-x64.exe` 等），与更新器匹配。
+
 ### macOS
 
 ```bash

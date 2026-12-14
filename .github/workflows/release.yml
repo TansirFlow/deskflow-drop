@@ -1,0 +1,113 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '24'
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - name: Verify package version matches tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          node -e "
+            const version = require('./package.json').version;
+            const tag = process.env.GITHUB_REF_NAME.replace(/^v/, '');
+            if (version !== tag) {
+              console.error('package.json version ' + version + ' does not match tag ' + tag);
+              process.exit(1);
+            }
+            console.log('version ok:', version);
+          "
+      - run: npm test
+
+  mac:
+    needs: checks
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run dist:mac:manual
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-dmg
+          path: release/DeskFlow-Drop-*-arm64.dmg
+          if-no-files-found: error
+          retention-days: 3
+
+  windows:
+    needs: checks
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+      - run: npm ci
+      - run: npm run dist:win:${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: win-${{ matrix.arch }}
+          path: release/${{ matrix.arch }}/*.exe
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Build checksums
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          ls -l artifacts
+          (cd artifacts && sha256sum DeskFlow-Drop-* > "SHA256SUMS-${VERSION}.txt")
+          cat "artifacts/SHA256SUMS-${VERSION}.txt"
+      - name: Create GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#v}"
+          NOTES="docs/releases/${TAG}.md"
+          if [ -f "$NOTES" ]; then
+            gh release create "$TAG" --title "DeskFlow Drop ${VERSION}" --notes-file "$NOTES" artifacts/*
+          else
+            gh release create "$TAG" --title "DeskFlow Drop ${VERSION}" --generate-notes artifacts/*
+          fi

@@ -53,7 +53,7 @@
     },
     "win": {
       "icon": "build/icon.ico",
-      "artifactName": "${productName}-Setup-${version}-${arch}.${ext}",
+      "artifactName": "DeskFlow-Drop-Setup-${version}-${arch}.${ext}",
       "target": [
         {
           "target": "nsis",
