@@ -1,7 +1,7 @@
 {
   "name": "deskflow-drop",
   "productName": "DeskFlow Drop",
-  "version": "1.9.2",
+  "version": "1.10.0",
   "description": "Drag files between Windows and macOS on your local network.",
   "main": "main/main.js",
   "author": "DeskFlow Drop",
@@ -30,6 +30,7 @@
       "main/**/*",
       "renderer/**/*",
       "common/**/*",
+      "web/**/*",
       "build/icon.png",
       "package.json"
     ],

@@ -70,6 +70,24 @@ const artifacts = path.join(root, '.artifacts');
     "    printf 'DFD_EDAC mc0\\tCPU_SrcID#0_MC#0_Chan#0_DIMM#0\\t32768\\t0\\t0\\n'",
     '    echo "DFD_MEMEND"',
     '    exit 0 ;;',
+    '  *"DFD_CPUDETAIL snapshot"*)',
+    '    n=0',
+    '    for _ in 1 2; do',
+    '      n=$((n+1))',
+    '      printf "DFD_BEGIN %s\\n" "$(date +%s)"',
+    '      echo "DFD_SYS Linux|fake-host|8"',
+    '      echo "DFD_CPU cpu $((n*100)) 0 $((n*100)) $((n*800)) 0 0 0 0"',
+    '      echo "DFD_CPUS cpu0 $((n*100)) 0 0 $((n*100)) 0 0 0 0"',
+    '      echo "DFD_CPUS cpu1 $((n*10)) 0 0 $((n*90)) 0 0 0 0"',
+    '      echo "DFD_CPUTOP 0|0|0"',
+    '      echo "DFD_CPUTOP 1|0|1"',
+    '      echo "DFD_LOAD 1.00 0.50 0.25 1/100 1"',
+    '      echo "DFD_TEMP x86_pkg_temp|61000"',
+    '      echo "DFD_PS 6002 alice 12.3 1.2 /usr/bin/code --new-window"',
+    '      echo "DFD_PS 6001 root 85.5 12.5 python train.py --gpu 0"',
+    '      echo "DFD_END"',
+    '    done',
+    '    exit 0 ;;',
     '  *DFD_CPUDETAIL*)',
     '    n=0',
     '    while :; do',
@@ -517,6 +535,42 @@ const artifacts = path.join(root, '.artifacts');
     await page.selectOption('#sshGpuColumnsSelect', '0');
     await page.waitForFunction(async () => ((await window.deskflow.getState()).gpuColumns || 0) === 0);
     console.log('STEP gpu columns');
+
+    const webHostId = await page.evaluate(async () => (await window.deskflow.getState()).sshHosts.find((host) => host.name === 'Fake Metrics')?.id || '');
+    await page.click('#helpButton');
+    await page.waitForSelector('#helpDialog[open]');
+    await page.click('#webMonitorToggle');
+    await page.waitForFunction(async () => Boolean((await window.deskflow.getState()).web?.enabled));
+    const webUi = await page.evaluate(() => ({
+      toggle: document.querySelector('#webMonitorToggle').textContent,
+      status: document.querySelector('#webMonitorStatus').textContent
+    }));
+    if (webUi.toggle !== '关闭' || !webUi.status) {
+      throw new Error(`Web 监控开关状态不正确：${JSON.stringify(webUi)}`);
+    }
+    const webState = await (await fetch('http://127.0.0.1:18765/api/state')).json();
+    if (!webState.hosts.some((host) => host.name === 'Fake Metrics' && host.metrics)) {
+      throw new Error(`Web 状态缺少主机指标：${JSON.stringify(webState).slice(0, 300)}`);
+    }
+    if (webState.hosts.some((host) => 'keyPath' in host || 'username' in host || 'jump' in host)) {
+      throw new Error('Web 状态泄露了 SSH 凭据');
+    }
+    const webPage = await (await fetch('http://127.0.0.1:18765/')).text();
+    if (!webPage.includes('局域网监控')) throw new Error('Web 首页未正确返回');
+    const webMemory = await (await fetch(`http://127.0.0.1:18765/api/memory?hostId=${encodeURIComponent(webHostId)}`)).json();
+    if (webMemory.source !== 'dmi' || webMemory.dimms.length !== 2) {
+      throw new Error(`Web 内存接口不正确：${JSON.stringify(webMemory).slice(0, 200)}`);
+    }
+    const webCpu = await (await fetch(`http://127.0.0.1:18765/api/cpu?hostId=${encodeURIComponent(webHostId)}`)).json();
+    if ((webCpu.cpus || []).length !== 2 || (webCpu.topProcesses || []).length !== 2) {
+      throw new Error(`Web CPU 接口不正确：${JSON.stringify(webCpu).slice(0, 200)}`);
+    }
+    const webWrite = await fetch('http://127.0.0.1:18765/api/state', { method: 'POST' });
+    if (webWrite.status !== 405) throw new Error(`Web 接口未拒绝写请求：${webWrite.status}`);
+    await page.click('#webMonitorToggle');
+    await page.waitForFunction(async () => !(await window.deskflow.getState()).web?.enabled);
+    await page.evaluate(() => document.querySelector('#helpDialog').close());
+    console.log('STEP web monitor');
 
     const hostIds = await page.evaluate(async () => (await window.deskflow.getState()).sshHosts.map((host) => host.id));
     const reversed = [...hostIds].reverse();

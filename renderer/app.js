@@ -140,6 +140,9 @@ const els = {
   appVersion: $('#appVersion'),
   updateStatusText: $('#updateStatusText'),
   checkUpdatesButton: $('#checkUpdatesButton'),
+  webMonitorStatus: $('#webMonitorStatus'),
+  webMonitorUrls: $('#webMonitorUrls'),
+  webMonitorToggle: $('#webMonitorToggle'),
   updateProgressTrack: $('#updateProgressTrack'),
   updateProgressFill: $('#updateProgressFill'),
   updateActions: $('#updateActions'),
@@ -170,6 +173,7 @@ let state = {
   sshForwards: [],
   appVersion: '',
   update: null,
+  web: { enabled: false, configured: false, port: 18765, urls: [], error: '' },
   gpuColumns: 0,
   tempTheme: { warnAt: 65, dangerAt: 80, normal: '#21a179', warn: '#f2994a', danger: '#e05a54' }
 };
@@ -534,6 +538,7 @@ function renderTransfers() {
 
 function renderState() {
   setConnectionUi();
+  renderWebMonitor();
   if (els.connectionDialog.open) renderPeers();
   renderTransfers();
   const activeIds = new Set();
@@ -1591,6 +1596,27 @@ function openHostKeyDialog(host) {
   if (!els.sshHostKeyDialog.open) els.sshHostKeyDialog.showModal();
 }
 
+function renderWebMonitor() {
+  if (!els.webMonitorToggle) return;
+  const web = state.web || {};
+  const enabled = Boolean(web.enabled);
+  els.webMonitorToggle.textContent = enabled ? '关闭' : '开启';
+  if (enabled) {
+    const urls = web.urls || [];
+    els.webMonitorStatus.textContent = urls.length
+      ? '局域网内用浏览器打开下面的地址，只读查看主机监控。'
+      : '服务已开启，但还没有检测到局域网地址。';
+    els.webMonitorUrls.hidden = false;
+    els.webMonitorUrls.textContent = urls.join('  ·  ');
+  } else {
+    els.webMonitorStatus.textContent = web.error
+      ? `启动失败：${web.error}`
+      : '未开启。开启后局域网内可直接用浏览器只读查看监控。';
+    els.webMonitorUrls.hidden = true;
+    els.webMonitorUrls.textContent = '';
+  }
+}
+
 function renderUpdateState() {
   if (!els.updateStatusText) return;
   const info = state.update;
@@ -2305,7 +2331,28 @@ function bindEvents() {
   });
   $('#helpButton').addEventListener('click', () => {
     syncUpdateProxyControls(true);
+    renderWebMonitor();
     $('#helpDialog').showModal();
+  });
+  els.webMonitorToggle.addEventListener('click', async () => {
+    const enable = !(state.web && state.web.enabled);
+    els.webMonitorToggle.disabled = true;
+    try {
+      const web = await api.setWebMonitor(enable);
+      state.web = web;
+      renderWebMonitor();
+      if (web.enabled) {
+        const url = (web.urls || [])[0] || `http://本机IP:${web.port}`;
+        toast(`Web 监控已开启：${url}`, 'success');
+      } else {
+        toast('Web 监控已关闭');
+      }
+    } catch (error) {
+      toast(`操作失败：${error.message}`, 'error');
+      renderWebMonitor();
+    } finally {
+      els.webMonitorToggle.disabled = false;
+    }
   });
   $('#helpDialog').addEventListener('close', () => syncUpdateProxyControls(true));
   document.querySelectorAll('[data-close]').forEach((button) => {

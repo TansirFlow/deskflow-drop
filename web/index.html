@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DeskFlow Drop · 局域网监控</title>
+  <link rel="stylesheet" href="web.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo"><i></i><i></i></span>
+      <span class="brand-name">DeskFlow <b>Drop</b></span>
+      <span class="tag">只读监控</span>
+    </div>
+    <div class="topbar-meta">
+      <span class="live-dot" id="liveDot"></span>
+      <span id="updatedAt">连接中…</span>
+    </div>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar">
+      <div class="sidebar-head">
+        <h1>SSH 主机</h1>
+        <span class="meta" id="hostCount"></span>
+      </div>
+      <div class="host-list" id="hostList"></div>
+      <p class="empty" id="hostEmpty" hidden>暂无 SSH 主机，请在桌面端添加。</p>
+    </aside>
+
+    <main class="content">
+      <section class="placeholder" id="placeholder">
+        <div>
+          <strong>选择左侧主机</strong>
+          <p>数据来自桌面端正在运行的 SSH 监控，本页面只读。</p>
+        </div>
+      </section>
+
+      <section class="detail" id="detail" hidden>
+        <header class="detail-head">
+          <div class="detail-title">
+            <p class="kicker" id="hostAddress"></p>
+            <h2 id="hostName"></h2>
+          </div>
+          <div class="detail-status">
+            <span class="dot" id="statusDot"></span>
+            <span id="statusText"></span>
+            <span class="meta" id="hostMeta"></span>
+          </div>
+        </header>
+
+        <section class="card rings" id="ringCards"></section>
+
+        <section class="card" id="gpuCard" hidden>
+          <div class="card-head"><span>GPU</span><span class="meta" id="gpuMeta"></span></div>
+          <div class="gpu-grid" id="gpuGrid"></div>
+        </section>
+
+        <section class="card">
+          <div class="card-head"><span>端口转发</span><span class="meta" id="forwardCount"></span></div>
+          <div class="forward-list" id="forwardList"></div>
+        </section>
+      </section>
+    </main>
+  </div>
+
+  <dialog class="modal" id="cpuDialog">
+    <div class="modal-head">
+      <div><p class="kicker">CPU</p><h3>CPU 负载详情</h3></div>
+      <div class="modal-tools">
+        <button class="ghost" id="refreshCpuButton" type="button">刷新</button>
+        <button class="icon" data-close="cpuDialog" type="button" aria-label="关闭">×</button>
+      </div>
+    </div>
+    <div class="load-tiles" id="cpuLoads"></div>
+    <p class="meta" id="cpuMeta"></p>
+    <div class="core-list" id="cpuCores"></div>
+    <div class="group-title">进程占用（按 CPU 降序）</div>
+    <div class="proc-list" id="cpuProcs"></div>
+  </dialog>
+
+  <dialog class="modal" id="memoryDialog">
+    <div class="modal-head">
+      <div><p class="kicker">内存</p><h3>内存条详情</h3></div>
+      <button class="icon" data-close="memoryDialog" type="button" aria-label="关闭">×</button>
+    </div>
+    <p class="meta" id="memoryMeta"></p>
+    <div class="memory-list" id="memoryList"></div>
+    <div class="controllers" id="memoryControllers"></div>
+  </dialog>
+
+  <dialog class="modal" id="diskDialog">
+    <div class="modal-head">
+      <div><p class="kicker">硬盘</p><h3>硬盘详情</h3></div>
+      <button class="icon" data-close="diskDialog" type="button" aria-label="关闭">×</button>
+    </div>
+    <p class="meta" id="diskMeta"></p>
+    <div class="disk-list" id="diskList"></div>
+  </dialog>
+
+  <dialog class="modal" id="gpuDialog">
+    <div class="modal-head">
+      <div><p class="kicker">GPU</p><h3 id="gpuDialogTitle">GPU 进程</h3></div>
+      <button class="icon" data-close="gpuDialog" type="button" aria-label="关闭">×</button>
+    </div>
+    <p class="meta" id="gpuProcessMeta"></p>
+    <div class="gpu-process-list" id="gpuProcessList"></div>
+  </dialog>
+
+  <script src="web.js"></script>
+</body>
+</html>

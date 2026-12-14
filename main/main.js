@@ -13,6 +13,7 @@ const { NetworkService } = require('./network');
 const { SshManager } = require('./ssh');
 const { Updater, normalizeProxy } = require('./updater');
 const { normalizeTempTheme } = require('./ssh-metrics');
+const { WebMonitorServer, DEFAULT_WEB_PORT } = require('./web-server');
 
 const DATA_DIR = process.env.DESKFLOW_DATA_DIR || path.join(app.getPath('userData'));
 app.setPath('userData', DATA_DIR);
@@ -27,6 +28,7 @@ let store;
 let network;
 let ssh;
 let updater;
+let webMonitor;
 let connectedPeer = null;
 let connecting = false;
 const transfers = new Map();
@@ -50,7 +52,14 @@ function snapshot() {
     sshAvailable: ssh?.available || false,
     sshRefreshSeconds: ssh?.refreshSeconds || 3,
     sshHosts: ssh?.listHosts() || [],
-    sshForwards: ssh?.listForwards() || []
+    sshForwards: ssh?.listForwards() || [],
+    web: {
+      enabled: Boolean(webMonitor?.running),
+      configured: Boolean(store.config.webMonitorEnabled),
+      port: webMonitor?.port || DEFAULT_WEB_PORT,
+      urls: webMonitor?.urls || [],
+      error: webMonitor?.error || ''
+    }
   };
 }
 
@@ -452,6 +461,23 @@ function registerIpc() {
   ipcMain.handle('ssh:memory:details', (_event, hostId) => ssh.memoryDetails(hostId));
   ipcMain.handle('ssh:cpu-detail:start', (_event, hostId) => ssh.startCpuDetails(hostId));
   ipcMain.handle('ssh:cpu-detail:stop', (_event, hostId) => ssh.stopCpuDetails(hostId));
+  ipcMain.handle('web-monitor:set', async (_event, enabled) => {
+    if (enabled) {
+      await webMonitor.start();
+      store.update({ webMonitorEnabled: true });
+    } else {
+      store.update({ webMonitorEnabled: false });
+      webMonitor.stop();
+    }
+    pushState();
+    return {
+      enabled: webMonitor.running,
+      configured: Boolean(store.config.webMonitorEnabled),
+      port: webMonitor.port,
+      urls: webMonitor.urls,
+      error: webMonitor.error
+    };
+  });
   ipcMain.handle('ssh:key:choose', async () => {
     const result = await dialog.showOpenDialog(window, {
       title: '选择 SSH 私钥',
@@ -586,6 +612,18 @@ app.on('ready', async () => {
     if (window && !window.isDestroyed()) window.webContents.send('ssh:cpu-detail', payload);
   });
   await ssh.start();
+  webMonitor = new WebMonitorServer({
+    port: DEFAULT_WEB_PORT,
+    staticDir: path.join(__dirname, '..', 'web'),
+    getState: snapshot,
+    getMemory: (hostId) => ssh.memoryDetails(hostId),
+    getCpu: (hostId) => ssh.cpuDetails(hostId)
+  });
+  if (store.config.webMonitorEnabled) {
+    webMonitor.start().catch((error) => {
+      console.error('Web monitor failed to start:', error.message);
+    });
+  }
   network = new NetworkService(store);
   network.on('listening', pushState);
   network.on('peers', pushState);
@@ -620,5 +658,5 @@ app.on('ready', async () => {
 app.on('second-instance', () => showWindow());
 
 app.on('window-all-closed', () => app.quit());
-app.on('before-quit', () => { quitting = true; updater?.stop(); ssh?.stopAll(); network?.stop(); });
+app.on('before-quit', () => { quitting = true; updater?.stop(); webMonitor?.stop(); ssh?.stopAll(); network?.stop(); });
 app.on('activate', () => showWindow());

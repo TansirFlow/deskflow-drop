@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('deskflow', {
   sshMemoryDetails: (hostId) => ipcRenderer.invoke('ssh:memory:details', hostId),
   startSshCpuDetails: (hostId) => ipcRenderer.invoke('ssh:cpu-detail:start', hostId),
   stopSshCpuDetails: (hostId) => ipcRenderer.invoke('ssh:cpu-detail:stop', hostId),
+  setWebMonitor: (enabled) => ipcRenderer.invoke('web-monitor:set', enabled),
   chooseSshKey: () => ipcRenderer.invoke('ssh:key:choose'),
   saveSshForward: (payload) => ipcRenderer.invoke('ssh:forward:save', payload),
   deleteSshForward: (ruleId) => ipcRenderer.invoke('ssh:forward:delete', ruleId),

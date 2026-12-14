@@ -29,7 +29,8 @@ function defaultConfig(dataDir) {
       danger: '#e05a54'
     },
     sshHosts: [],
-    sshForwards: []
+    sshForwards: [],
+    webMonitorEnabled: false
   };
 }
 
@@ -98,6 +99,10 @@ class ConfigStore {
       }
       if (typeof merged.updateProxy !== 'string') {
         merged.updateProxy = '';
+        repaired = true;
+      }
+      if (typeof merged.webMonitorEnabled !== 'boolean') {
+        merged.webMonitorEnabled = false;
         repaired = true;
       }
       return { config: merged, needsSave: repaired };

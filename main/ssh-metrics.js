@@ -64,30 +64,43 @@ const MONITOR_SCRIPT = buildMonitorScript(DEFAULT_REFRESH_SECONDS);
 
 // Heavy per-core and per-process sampling only runs while the CPU dialog is
 // open; it starts and stops with the dialog.
+const DETAIL_BLOCK = [
+  "printf 'DFD_BEGIN %s\\n' \"$(date +%s)\"",
+  "printf 'DFD_SYS %s|%s|%s\\n' \"$(uname -s)\" \"$(hostname)\" \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"",
+  "head -n 1 /proc/stat 2>/dev/null | sed 's/^/DFD_CPU /'",
+  "grep -E '^cpu[0-9]+ ' /proc/stat 2>/dev/null | sed 's/^/DFD_CPUS /'",
+  'for core in /sys/devices/system/cpu/cpu[0-9]*; do',
+  '  [ -r "$core/topology/physical_package_id" ] || continue',
+  "  printf 'DFD_CPUTOP %s|%s|%s\\n' \"${core##*/cpu}\" \"$(cat \"$core/topology/physical_package_id\" 2>/dev/null)\" \"$(cat \"$core/topology/core_id\" 2>/dev/null)\"",
+  'done',
+  "grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null | sed 's/^/DFD_MEM /'",
+  "printf 'DFD_LOAD %s\\n' \"$(cat /proc/loadavg 2>/dev/null)\"",
+  "printf 'DFD_UPTIME %s\\n' \"$(cut -d' ' -f1 /proc/uptime 2>/dev/null)\"",
+  "ps -eo pid=,user=,pcpu=,pmem=,args= --sort=-pcpu 2>/dev/null | head -n 15 | sed 's/^ */DFD_PS /'",
+  'for zone in /sys/class/thermal/thermal_zone*; do',
+  '  [ -r "$zone/temp" ] || continue',
+  "  printf 'DFD_TEMP %s|%s\\n' \"$(cat \"$zone/type\" 2>/dev/null)\" \"$(cat \"$zone/temp\" 2>/dev/null)\"",
+  'done',
+  'echo DFD_END'
+];
+
 function buildDetailMonitorScript(intervalSeconds = DEFAULT_REFRESH_SECONDS) {
   const seconds = normalizeRefreshInterval(intervalSeconds);
   return [
     '# DFD_CPUDETAIL monitor',
     'while :; do',
-    "  printf 'DFD_BEGIN %s\\n' \"$(date +%s)\"",
-    "  printf 'DFD_SYS %s|%s|%s\\n' \"$(uname -s)\" \"$(hostname)\" \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"",
-    "  head -n 1 /proc/stat 2>/dev/null | sed 's/^/DFD_CPU /'",
-    "  grep -E '^cpu[0-9]+ ' /proc/stat 2>/dev/null | sed 's/^/DFD_CPUS /'",
-    '  for core in /sys/devices/system/cpu/cpu[0-9]*; do',
-    '    [ -r "$core/topology/physical_package_id" ] || continue',
-    "    printf 'DFD_CPUTOP %s|%s|%s\\n' \"${core##*/cpu}\" \"$(cat \"$core/topology/physical_package_id\" 2>/dev/null)\" \"$(cat \"$core/topology/core_id\" 2>/dev/null)\"",
-    '  done',
-    "  grep -E '^(MemTotal|MemAvailable):' /proc/meminfo 2>/dev/null | sed 's/^/DFD_MEM /'",
-    "  printf 'DFD_LOAD %s\\n' \"$(cat /proc/loadavg 2>/dev/null)\"",
-    "  printf 'DFD_UPTIME %s\\n' \"$(cut -d' ' -f1 /proc/uptime 2>/dev/null)\"",
-    "  ps -eo pid=,user=,pcpu=,pmem=,args= --sort=-pcpu 2>/dev/null | head -n 15 | sed 's/^ */DFD_PS /'",
-    '  for zone in /sys/class/thermal/thermal_zone*; do',
-    '    [ -r "$zone/temp" ] || continue',
-    "    printf 'DFD_TEMP %s|%s\\n' \"$(cat \"$zone/type\" 2>/dev/null)\" \"$(cat \"$zone/temp\" 2>/dev/null)\"",
-    '  done',
-    '  echo DFD_END',
+    ...DETAIL_BLOCK.map((line) => `  ${line}`),
     `  sleep ${seconds}`,
     'done'
+  ].join('\n');
+}
+
+function buildDetailSnapshotScript() {
+  return [
+    '# DFD_CPUDETAIL snapshot',
+    ...DETAIL_BLOCK,
+    'sleep 1',
+    ...DETAIL_BLOCK
   ].join('\n');
 }
 
@@ -409,6 +422,10 @@ function buildMemoryArgs(host, knownHostsPath) {
 
 function buildDetailMonitorArgs(host, knownHostsPath, intervalSeconds = DEFAULT_REFRESH_SECONDS) {
   return [...buildBaseSshArgs(host, knownHostsPath), sshDestination(host), buildDetailMonitorScript(intervalSeconds)];
+}
+
+function buildDetailSnapshotArgs(host, knownHostsPath) {
+  return [...buildBaseSshArgs(host, knownHostsPath), sshDestination(host), buildDetailSnapshotScript()];
 }
 
 function formatForwardHost(host) {
@@ -804,6 +821,7 @@ module.exports = {
   buildMonitorScript,
   buildDetailMonitorScript,
   buildDetailMonitorArgs,
+  buildDetailSnapshotArgs,
   DEFAULT_TEMP_THEME,
   normalizeTempTheme,
   sanitizeHostRecord,

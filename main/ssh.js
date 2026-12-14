@@ -14,6 +14,7 @@ const {
   buildTestArgs,
   buildMemoryArgs,
   buildDetailMonitorArgs,
+  buildDetailSnapshotArgs,
   buildForwardArgs,
   parseMetricsBlock,
   parseMemoryDetails,
@@ -669,6 +670,86 @@ class SshManager extends EventEmitter {
           done(null, parseMemoryDetails(stdout.split(/\r?\n/)));
         } else {
           done(new Error(this.describeError(stderr || stdout) || `SSH 退出码 ${code}`));
+        }
+      });
+    });
+  }
+
+  cpuDetails(hostId) {
+    if (!this.available) throw new Error('未找到 ssh 命令，请先安装 OpenSSH 客户端');
+    const host = this.hosts.find((item) => item.id === hostId);
+    if (!host) throw new Error('主机不存在');
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timer = null;
+      const done = (error, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (error) reject(error);
+        else resolve(value);
+      };
+      let child;
+      try {
+        child = spawn(this.sshBinary, buildDetailSnapshotArgs(host, this.knownHostsPath), {
+          windowsHide: true,
+          stdio: ['ignore', 'pipe', 'pipe']
+        });
+      } catch (error) {
+        done(new Error(error.code === 'ENOENT' ? '未找到 ssh 命令' : error.message));
+        return;
+      }
+      let buffer = '';
+      let block = [];
+      let overflow = false;
+      let lastCpu = null;
+      let metrics = null;
+      let frames = 0;
+      let stderr = '';
+      timer = setTimeout(() => {
+        this.killChild(child);
+        done(new Error('读取 CPU 详情超时'));
+      }, 15000);
+      timer.unref?.();
+      child.stdout.setEncoding('utf8');
+      child.stderr.setEncoding('utf8');
+      child.stdout.on('data', (chunk) => {
+        buffer += chunk;
+        if (buffer.length > 1024 * 1024) buffer = buffer.slice(-512 * 1024);
+        let index;
+        while ((index = buffer.indexOf('\n')) >= 0) {
+          let line = buffer.slice(0, index);
+          buffer = buffer.slice(index + 1);
+          if (line.endsWith('\r')) line = line.slice(0, -1);
+          if (line === 'DFD_END') {
+            if (!overflow) {
+              const parsed = parseMetricsBlock(block, lastCpu);
+              if (parsed) {
+                lastCpu = parsed.cpu || lastCpu;
+                metrics = parsed.metrics;
+                frames += 1;
+              }
+            }
+            block = [];
+            overflow = false;
+          } else if (line === 'DFD_BEGIN') {
+            block = [line];
+            overflow = false;
+          } else if (line.startsWith('DFD_')) {
+            if (block.length >= MAX_FRAME_LINES) overflow = true;
+            else block.push(line);
+          }
+        }
+      });
+      child.stderr.on('data', (chunk) => { stderr = `${stderr}${chunk}`.slice(-LOG_LIMIT); });
+      child.once('error', (error) => {
+        done(new Error(error.code === 'ENOENT' ? '未找到 ssh 命令' : error.message));
+      });
+      child.once('close', (code) => {
+        if (frames >= 2 && metrics) {
+          done(null, metrics);
+        } else {
+          done(new Error(this.describeError(stderr) || `SSH 退出码 ${code}`));
         }
       });
     });

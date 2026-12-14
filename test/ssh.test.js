@@ -13,6 +13,7 @@ const {
   buildMonitorScript,
   buildMemoryArgs,
   buildDetailMonitorArgs,
+  buildDetailSnapshotArgs,
   buildForwardArgs,
   parseStat,
   parseGpu,
@@ -527,6 +528,16 @@ test('buildDetailMonitorArgs keeps heavy sampling out of the base monitor', () =
   assert.ok(script.includes('DFD_CPUTOP'));
   assert.ok(script.includes('DFD_PS'));
   assert.ok(script.includes('sleep 5'));
+});
+
+test('buildDetailSnapshotArgs emits two samples for the web dashboard', () => {
+  const host = validateHostInput({ host: 'target.local', authType: 'agent' });
+  const args = buildDetailSnapshotArgs(host, '/tmp/kh');
+  const script = args[args.length - 1];
+  assert.equal((script.match(/DFD_END/g) || []).length, 2);
+  assert.ok(script.includes('DFD_CPUS'));
+  assert.ok(script.includes('DFD_PS'));
+  assert.ok(!script.includes('while :;'));
 });
 
 test('normalizeTempTheme clamps thresholds and falls back for invalid colors', () => {
