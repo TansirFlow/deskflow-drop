@@ -3,6 +3,11 @@
 #[cfg(test)]
 mod tests;
 mod alerts;
+mod clipboard;
+#[cfg(target_os = "macos")]
+mod clipboard_mac;
+#[cfg(target_os = "windows")]
+mod clipboard_win;
 mod config;
 mod history;
 mod network;
@@ -13,6 +18,7 @@ mod ssh_metrics;
 mod updater;
 mod utils;
 mod web_monitor;
+mod webdav;
 
 use alerts::{test_event, AlertEngine};
 use config::{

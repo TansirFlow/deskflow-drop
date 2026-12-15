@@ -1,10 +1,10 @@
 use crate::config::ConfigStore;
 use crate::utils::{is_path_inside, safe_filename};
 use axum::body::Body;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, OriginalUri, Query, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{any, get, post};
 use axum::{Json, Router};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncRead, AsyncWriteExt, ReadBuf};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWriteExt, ReadBuf, SeekFrom};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio_util::io::ReaderStream;
 use tokio_util::sync::CancellationToken;
@@ -152,7 +152,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for ProgressReader<R> {
 
 #[derive(Clone)]
 pub struct NetworkService {
-    store: Arc<ConfigStore>,
+    pub(crate) store: Arc<ConfigStore>,
     app: AppHandle,
     peers: Arc<Mutex<HashMap<String, KnownPeer>>>,
     connected: Arc<Mutex<Option<Peer>>>,
@@ -164,11 +164,14 @@ pub struct NetworkService {
     draining: Arc<AtomicBool>,
     http_port: Arc<AtomicU16>,
     udp_port: u16,
-    stop_token: CancellationToken,
+    pub(crate) stop_token: CancellationToken,
     discovery_notify: Arc<tokio::sync::Notify>,
     server_handle: Arc<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
     discovery_handle: Arc<Mutex<Option<tauri::async_runtime::JoinHandle<()>>>>,
-    http_client: reqwest::Client,
+    pub(crate) http_client: reqwest::Client,
+    clipboard_outgoing: Arc<Mutex<HashMap<String, crate::clipboard::OutgoingClipboard>>>,
+    clipboard_incoming: Arc<Mutex<Option<crate::clipboard::IncomingClipboard>>>,
+    dav_token: String,
 }
 
 impl NetworkService {
@@ -200,6 +203,9 @@ impl NetworkService {
             server_handle: Arc::new(Mutex::new(None)),
             discovery_handle: Arc::new(Mutex::new(None)),
             http_client: build_lan_http_client(),
+            clipboard_outgoing: Arc::new(Mutex::new(HashMap::new())),
+            clipboard_incoming: Arc::new(Mutex::new(None)),
+            dav_token: uuid::Uuid::new_v4().to_string().replace('-', ""),
         }
     }
 
@@ -209,6 +215,37 @@ impl NetworkService {
 
     pub fn http_port(&self) -> u16 {
         self.http_port.load(Ordering::Relaxed)
+    }
+
+    pub fn dav_token(&self) -> &str {
+        &self.dav_token
+    }
+
+    pub fn incoming_clipboard(&self) -> Option<crate::clipboard::IncomingClipboard> {
+        self.clipboard_incoming.lock().unwrap().clone()
+    }
+
+    pub fn remember_outgoing_clipboard(&self, session: String, paths: Vec<PathBuf>) {
+        let now = crate::clipboard::now_millis();
+        let mut outgoing = self.clipboard_outgoing.lock().unwrap();
+        outgoing.insert(
+            session,
+            crate::clipboard::OutgoingClipboard {
+                paths,
+                created_at: now,
+            },
+        );
+        if outgoing.len() > 12 {
+            let mut entries: Vec<(String, u64)> = outgoing
+                .iter()
+                .map(|(key, value)| (key.clone(), value.created_at))
+                .collect();
+            entries.sort_by_key(|(_, created_at)| *created_at);
+            let remove_count = outgoing.len().saturating_sub(12);
+            for (key, _) in entries.into_iter().take(remove_count) {
+                outgoing.remove(&key);
+            }
+        }
     }
 
     pub fn peers(&self) -> Vec<Peer> {
@@ -256,6 +293,10 @@ impl NetworkService {
             .route("/api/health", get(health_handler))
             .route("/api/verify", get(verify_handler))
             .route("/api/upload", post(upload_handler))
+            .route("/api/clipboard/manifest", post(clipboard_manifest_handler))
+            .route("/api/clipboard/content", get(clipboard_content_handler))
+            .route("/dav/{*path}", any(dav_handler))
+            .layer(DefaultBodyLimit::max(crate::clipboard::MAX_CLIPBOARD_MANIFEST_BYTES))
             .with_state(self.clone());
         let make = router.into_make_service_with_connect_info::<SocketAddr>();
         let handle = tauri::async_runtime::spawn(async move {
@@ -271,6 +312,7 @@ impl NetworkService {
             self.discovery_notify.notify_one();
         }
         self.changed();
+        crate::clipboard::start_watcher(self.clone());
         if let Some(pairing) = self.store.config().pairing {
             if pairing.host != "" && pairing.code != "" {
                 let peer = Peer {
@@ -288,6 +330,7 @@ impl NetworkService {
 
     pub fn stop(&self) {
         self.stop_token.cancel();
+        crate::clipboard::shutdown(self);
         for (_, token) in self.uploads.lock().unwrap().iter() {
             token.cancel();
         }
@@ -865,6 +908,165 @@ impl NetworkService {
             .collect();
         transfers.retain(|id, transfer| keep.contains(id) || ["queued", "sending", "receiving"].contains(&transfer.status.as_str()));
     }
+}
+
+async fn clipboard_manifest_handler(
+    State(network): State<NetworkService>,
+    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    Json(manifest): Json<crate::clipboard::ClipboardManifest>,
+) -> Response {
+    if !token_matches(&network.store.config().pairing_code, &auth_token(&headers)) {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "ok": false, "error": "配对码无效" }));
+    }
+    if manifest.session.trim().is_empty() || manifest.entries.len() > crate::clipboard::MAX_CLIPBOARD_ENTRIES {
+        return json_response(StatusCode::BAD_REQUEST, json!({ "ok": false, "error": "剪贴板清单无效" }));
+    }
+    let source_port: u16 = header_text(&headers, "x-peer-port").parse().unwrap_or(0);
+    if source_port == 0 {
+        return json_response(StatusCode::BAD_REQUEST, json!({ "ok": false, "error": "缺少对端端口" }));
+    }
+    let source_host = remote.ip().to_string().trim_start_matches("::ffff:").to_string();
+    let header_code = header_text(&headers, "x-peer-code").to_ascii_uppercase();
+    let source_code = if header_code.is_empty() {
+        network.store.config().pairing.map(|pairing| pairing.code).unwrap_or_default()
+    } else {
+        header_code
+    };
+    let incoming = crate::clipboard::build_incoming(manifest, source_host, source_port, source_code);
+    if incoming.entries.is_empty() {
+        return json_response(StatusCode::BAD_REQUEST, json!({ "ok": false, "error": "文件列表为空" }));
+    }
+    *network.clipboard_incoming.lock().unwrap() = Some(incoming.clone());
+    if let Err(error) = crate::clipboard::apply_incoming(&network, &incoming) {
+        eprintln!("[clipboard] apply incoming failed: {error}");
+        return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "ok": false, "error": error }));
+    }
+    json_response(StatusCode::OK, json!({ "ok": true }))
+}
+
+async fn clipboard_content_handler(
+    State(network): State<NetworkService>,
+    Query(params): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !token_matches(&network.store.config().pairing_code, &auth_token(&headers)) {
+        return json_response(StatusCode::UNAUTHORIZED, json!({ "ok": false, "error": "配对码无效" }));
+    }
+    let session = params.get("session").cloned().unwrap_or_default();
+    let index: usize = params
+        .get("index")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(usize::MAX);
+    let path = {
+        let outgoing = network.clipboard_outgoing.lock().unwrap();
+        outgoing
+            .get(&session)
+            .and_then(|item| item.paths.get(index).cloned())
+    };
+    let Some(path) = path else {
+        return json_response(StatusCode::NOT_FOUND, json!({ "ok": false, "error": "文件不存在" }));
+    };
+    let metadata = match tokio::fs::metadata(&path).await {
+        Ok(metadata) if metadata.is_file() => metadata,
+        _ => {
+            return json_response(StatusCode::NOT_FOUND, json!({ "ok": false, "error": "文件不存在" }));
+        }
+    };
+    let size = metadata.len();
+    let range_header = headers
+        .get(header::RANGE)
+        .and_then(|value| value.to_str().ok())
+        .map(|value| value.to_string());
+    let mut start = 0u64;
+    let mut end = size.saturating_sub(1);
+    let mut partial = false;
+    let mut status = StatusCode::OK;
+    if size > 0 {
+        if let Some(range) = range_header {
+            match parse_range_header(&range, size) {
+                Some((range_start, range_end)) if range_start < size => {
+                    start = range_start;
+                    end = range_end.min(size.saturating_sub(1));
+                    partial = true;
+                    status = StatusCode::PARTIAL_CONTENT;
+                }
+                Some(_) => {
+                    let mut response = json_response(
+                        StatusCode::RANGE_NOT_SATISFIABLE,
+                        json!({ "ok": false, "error": "请求范围无效" }),
+                    );
+                    if let Ok(value) = header::HeaderValue::from_str(&format!("bytes */{size}")) {
+                        response.headers_mut().insert(header::CONTENT_RANGE, value);
+                    }
+                    return response;
+                }
+                None => {}
+            }
+        }
+    }
+    let length = if size == 0 { 0 } else { end.saturating_sub(start) + 1 };
+    let mut file = match tokio::fs::File::open(&path).await {
+        Ok(file) => file,
+        Err(error) => {
+            return json_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "ok": false, "error": error.to_string() }),
+            );
+        }
+    };
+    if start > 0 && file.seek(SeekFrom::Start(start)).await.is_err() {
+        return json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "ok": false, "error": "读取文件失败" }));
+    }
+    let stream = ReaderStream::new(file.take(length));
+    let body = Body::from_stream(stream);
+    let mut response = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_LENGTH, length.to_string())
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(body)
+        .unwrap_or_else(|_| json_response(StatusCode::INTERNAL_SERVER_ERROR, json!({ "ok": false })));
+    if partial {
+        if let Ok(value) = header::HeaderValue::from_str(&format!("bytes {start}-{end}/{size}")) {
+            response.headers_mut().insert(header::CONTENT_RANGE, value);
+        }
+    }
+    response
+}
+
+fn parse_range_header(value: &str, size: u64) -> Option<(u64, u64)> {
+    let text = value.trim();
+    let rest = text.strip_prefix("bytes=")?;
+    let first = rest.split(',').next()?.trim();
+    let (left, right) = first.split_once('-')?;
+    if left.trim().is_empty() {
+        let suffix: u64 = right.trim().parse().ok()?;
+        if suffix == 0 || size == 0 {
+            return None;
+        }
+        let start = size.saturating_sub(suffix);
+        Some((start, size.saturating_sub(1)))
+    } else {
+        let start: u64 = left.trim().parse().ok()?;
+        let end = if right.trim().is_empty() {
+            size.saturating_sub(1)
+        } else {
+            right.trim().parse::<u64>().ok()?
+        };
+        Some((start, end.max(start)))
+    }
+}
+
+async fn dav_handler(
+    State(network): State<NetworkService>,
+    ConnectInfo(remote): ConnectInfo<SocketAddr>,
+    method: axum::http::Method,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Response {
+    crate::webdav::handle(network, method, uri, headers, remote).await
 }
 
 async fn health_handler(State(network): State<NetworkService>) -> Response {
