@@ -199,10 +199,7 @@ impl NetworkService {
             discovery_notify: Arc::new(tokio::sync::Notify::new()),
             server_handle: Arc::new(Mutex::new(None)),
             discovery_handle: Arc::new(Mutex::new(None)),
-            http_client: reqwest::Client::builder()
-                .connect_timeout(Duration::from_secs(10))
-                .build()
-                .unwrap_or_else(|_| reqwest::Client::new()),
+            http_client: build_lan_http_client(),
         }
     }
 
@@ -1058,6 +1055,14 @@ async fn commit_to_destination(source: &Path, directory: &Path, filename: &str) 
         }
     }
     Err("同名文件过多，请清理接收目录".to_string())
+}
+
+fn build_lan_http_client() -> reqwest::Client {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .no_proxy()
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
 }
 
 fn json_response(status: StatusCode, value: Value) -> Response {
