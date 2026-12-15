@@ -116,6 +116,16 @@ fn pick_asset<'a>(platform: &str, arch: &str, assets: &'a [Asset]) -> Option<&'a
     }
 }
 
+pub fn checksum_for(map: &std::collections::HashMap<String, String>, name: &str) -> Option<String> {
+    if let Some(value) = map.get(name) {
+        return Some(value.clone());
+    }
+    let normalized = name.replace(' ', ".");
+    map.iter()
+        .find(|(key, _)| key.replace(' ', ".") == normalized)
+        .map(|(_, value)| value.clone())
+}
+
 pub fn parse_checksums(text: &str) -> std::collections::HashMap<String, String> {
     let mut map = std::collections::HashMap::new();
     for line in text.lines() {
@@ -389,10 +399,8 @@ impl UpdaterService {
         if let Some(sums) = sums_asset {
             if let Ok(text) = self.request_text(&self.asset_url(tag, &sums.name)).await {
                 let map = parse_checksums(&text);
-                expected = map
-                    .get(&asset.name)
-                    .or_else(|| map.get(&safe_name))
-                    .cloned()
+                expected = checksum_for(&map, &asset.name)
+                    .or_else(|| checksum_for(&map, &safe_name))
                     .unwrap_or_default();
             }
         }
@@ -616,6 +624,11 @@ mod tests {
         assert_eq!(normalize_proxy("direct").unwrap(), "direct");
         assert_eq!(normalize_proxy("socks5h://127.0.0.1:1080/").unwrap(), "socks5://127.0.0.1:1080");
         assert!(normalize_proxy("http://127.0.0.1").is_err());
+        let map = parse_checksums("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  DeskFlow Drop_0.1.0_aarch64.dmg\n");
+        assert_eq!(
+            checksum_for(&map, "DeskFlow.Drop_0.1.0_aarch64.dmg").as_deref(),
+            Some("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        );
     }
 
     #[test]

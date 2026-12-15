@@ -19,9 +19,9 @@
 
 ## 安装包
 
-- **macOS（Apple Silicon）**：`DeskFlow Drop_0.1.0_aarch64.dmg`
-- **Windows x64**：`DeskFlow Drop_0.1.0_x64-setup.exe`
-- **Windows arm64**：`DeskFlow Drop_0.1.0_arm64-setup.exe`
+- **macOS（Apple Silicon）**：`DeskFlow.Drop_0.1.0_aarch64.dmg`
+- **Windows x64**：`DeskFlow.Drop_0.1.0_x64-setup.exe`
+- **Windows arm64**：`DeskFlow.Drop_0.1.0_arm64-setup.exe`
 
 安装包未做代码签名，macOS 首次打开如被拦截，请在「系统设置 → 隐私与安全性」中允许；Windows SmartScreen 提示时选择“仍要运行”。
 

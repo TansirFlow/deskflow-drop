@@ -135,7 +135,14 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           VERSION="${TAG#rust-v}"
           ls -l artifacts
-          (cd artifacts && sha256sum "DeskFlow Drop_"* > "SHA256SUMS-${VERSION}.txt")
+          (
+            cd artifacts
+            for file in "DeskFlow Drop_"*; do
+              [ -f "$file" ] || continue
+              mv "$file" "${file// /.}"
+            done
+            sha256sum DeskFlow.Drop_* > "SHA256SUMS-${VERSION}.txt"
+          )
           cat "artifacts/SHA256SUMS-${VERSION}.txt"
       - name: Create GitHub release
         env:
