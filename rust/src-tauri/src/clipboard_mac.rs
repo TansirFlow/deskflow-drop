@@ -23,6 +23,14 @@ pub fn change_token() -> u64 {
 
 pub fn read_file_paths() -> Option<Vec<PathBuf>> {
     let pasteboard = NSPasteboard::generalPasteboard();
+    let types = pasteboard.types()?;
+    let has_file_url = types.iter().any(|kind| {
+        let name = kind.to_string();
+        name == "public.file-url" || name == "NSFilenamesPboardType" || name == "NSURLPboardType"
+    });
+    if !has_file_url {
+        return None;
+    }
     let key: &NSString = unsafe { NSPasteboardURLReadingFileURLsOnlyKey };
     let yes = NSNumber::numberWithBool(true);
     let value: &AnyObject = &yes;

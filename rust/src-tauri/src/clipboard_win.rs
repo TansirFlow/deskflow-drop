@@ -131,6 +131,7 @@ fn clipboard_thread(receiver: Receiver<ClipCommand>) {
             CoUninitialize();
             return;
         }
+        let mut current: Option<IDataObject> = None;
         let mut message = MSG::default();
         CLIPBOARD_READY.store(true, Ordering::Relaxed);
         loop {
@@ -148,6 +149,8 @@ fn clipboard_thread(receiver: Receiver<ClipCommand>) {
                         .into_interface();
                         if let Err(error) = OleSetClipboard(&object) {
                             eprintln!("[clipboard] OleSetClipboard failed: {error}");
+                        } else {
+                            let _previous = current.replace(object);
                         }
                     }
                     Err(error) => {
@@ -159,6 +162,7 @@ fn clipboard_thread(receiver: Receiver<ClipCommand>) {
             }
             thread::sleep(Duration::from_millis(5));
         }
+        drop(current);
         OleUninitialize();
         CoUninitialize();
     }
@@ -645,6 +649,9 @@ impl ISequentialStream_Impl for VirtualFileStream_Impl {
                 eprintln!("[clipboard] stream read failed: {error}");
                 return E_FAIL;
             }
+        }
+        if state.eof && written < capacity {
+            return S_FALSE;
         }
         S_OK
     }
