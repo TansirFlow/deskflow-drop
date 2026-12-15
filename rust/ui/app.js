@@ -224,6 +224,7 @@ let dragDepth = 0;
 let manualMode = false;
 let selectedPeerId = '';
 let sshSelectedId = '';
+let sshHostDragActive = false;
 let cpuDetailMetrics = null;
 let cpuDetailHostId = '';
 let sshEditingId = '';
@@ -645,8 +646,105 @@ function syncSshRefreshSelect() {
   }
 }
 
+function sshHostDomIds() {
+  if (!els.sshHostList) return [];
+  return [...els.sshHostList.querySelectorAll('.ssh-host-item')].map((node) => node.dataset.id).filter(Boolean);
+}
+
+function bindSshHostReorder(item) {
+  let pointerId = null;
+  let startX = 0;
+  let startY = 0;
+  let dragging = false;
+  let originalOrder = [];
+  let suppressClickTimer = null;
+
+  const releaseCapture = (activePointer) => {
+    if (activePointer !== null && item.hasPointerCapture?.(activePointer)) {
+      try { item.releasePointerCapture(activePointer); } catch {}
+    }
+  };
+
+  const finish = async (commit) => {
+    if (pointerId === null) return;
+    const activePointer = pointerId;
+    pointerId = null;
+    releaseCapture(activePointer);
+    if (!dragging) return;
+    dragging = false;
+    item.classList.remove('is-dragging');
+    els.sshHostList.classList.remove('is-sorting');
+    document.body.classList.remove('is-sorting-ssh-host');
+    const ids = sshHostDomIds();
+    const changed = ids.length === originalOrder.length && ids.some((id, index) => id !== originalOrder[index]);
+    if (!commit || !changed) {
+      sshHostDragActive = false;
+      renderSshHosts();
+      return;
+    }
+    const blockClick = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+    };
+    window.addEventListener('click', blockClick, true);
+    clearTimeout(suppressClickTimer);
+    suppressClickTimer = setTimeout(() => window.removeEventListener('click', blockClick, true), 80);
+    try {
+      await api.reorderSshHosts(ids);
+      const byId = new Map(state.sshHosts.map((host) => [host.id, host]));
+      state.sshHosts = ids.map((id) => byId.get(id)).filter(Boolean);
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      sshHostDragActive = false;
+    }
+    renderSsh();
+  };
+
+  item.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0 || event.isPrimary === false || pointerId !== null) return;
+    pointerId = event.pointerId;
+    startX = event.clientX;
+    startY = event.clientY;
+    dragging = false;
+    originalOrder = sshHostDomIds();
+    try { item.setPointerCapture(pointerId); } catch {}
+  });
+
+  item.addEventListener('pointermove', (event) => {
+    if (pointerId === null || event.pointerId !== pointerId) return;
+    if (!dragging) {
+      if (Math.abs(event.clientY - startY) < 6 && Math.abs(event.clientX - startX) < 6) return;
+      dragging = true;
+      sshHostDragActive = true;
+      item.classList.add('is-dragging');
+      els.sshHostList.classList.add('is-sorting');
+      document.body.classList.add('is-sorting-ssh-host');
+    }
+    event.preventDefault();
+    const under = document.elementFromPoint(event.clientX, event.clientY)?.closest?.('.ssh-host-item');
+    if (!under || under === item || !els.sshHostList.contains(under)) return;
+    const rect = under.getBoundingClientRect();
+    const after = event.clientY > rect.top + rect.height / 2;
+    if (after) els.sshHostList.insertBefore(item, under.nextSibling);
+    else els.sshHostList.insertBefore(item, under);
+  });
+
+  item.addEventListener('pointerup', (event) => {
+    if (pointerId === null || event.pointerId !== pointerId) return;
+    finish(true);
+  });
+  item.addEventListener('pointercancel', (event) => {
+    if (pointerId === null || event.pointerId !== pointerId) return;
+    finish(false);
+  });
+  item.addEventListener('lostpointercapture', (event) => {
+    if (pointerId !== null && event.pointerId === pointerId && dragging) finish(true);
+  });
+}
+
 function renderSshHosts() {
-  if (!els.sshHostList) return;
+  if (!els.sshHostList || sshHostDragActive) return;
   els.sshAvailability.hidden = state.sshAvailable;
   if (!state.sshAvailable) {
     els.sshAvailability.textContent = '未找到 ssh 命令。macOS 通常自带；Windows 请在“设置 → 应用 → 可选功能”中安装 OpenSSH 客户端。';
@@ -693,7 +791,6 @@ function renderSshHosts() {
     grip.className = 'ssh-drag-grip';
     grip.textContent = '⋮⋮';
     grip.title = '拖动排序';
-    grip.draggable = true;
     item.append(dot, copy, load, status, grip);
     item.addEventListener('click', () => {
       if (host.id !== sshSelectedId) closeHostDetailDialogs();
@@ -701,41 +798,7 @@ function renderSshHosts() {
       renderSsh();
     });
     grip.addEventListener('click', (event) => event.stopPropagation());
-    grip.addEventListener('dragstart', (event) => {
-      event.dataTransfer.effectAllowed = 'move';
-      event.dataTransfer.setData('application/x-deskflow-host', host.id);
-      item.classList.add('is-dragging');
-    });
-    grip.addEventListener('dragend', () => {
-      item.classList.remove('is-dragging');
-      for (const node of els.sshHostList.querySelectorAll('.is-drop-target')) {
-        node.classList.remove('is-drop-target');
-      }
-    });
-    item.addEventListener('dragover', (event) => {
-      if (!event.dataTransfer?.types?.includes('application/x-deskflow-host')) return;
-      event.preventDefault();
-      event.dataTransfer.dropEffect = 'move';
-      item.classList.add('is-drop-target');
-    });
-    item.addEventListener('dragleave', () => item.classList.remove('is-drop-target'));
-    item.addEventListener('drop', async (event) => {
-      event.preventDefault();
-      item.classList.remove('is-drop-target');
-      const sourceId = event.dataTransfer.getData('application/x-deskflow-host');
-      if (!sourceId || sourceId === host.id) return;
-      const ids = [...els.sshHostList.querySelectorAll('.ssh-host-item')].map((node) => node.dataset.id).filter(Boolean);
-      const from = ids.indexOf(sourceId);
-      const to = ids.indexOf(host.id);
-      if (from < 0 || to < 0) return;
-      ids.splice(to, 0, ids.splice(from, 1)[0]);
-      try {
-        await api.reorderSshHosts(ids);
-        renderSshHosts();
-      } catch (error) {
-        toast(error.message, 'error');
-      }
-    });
+    bindSshHostReorder(item);
     els.sshHostList.append(item);
   }
 }
@@ -763,7 +826,8 @@ function updateSshStatus(host) {
   const auth = host.authType === 'agent' ? 'ssh-agent' : '私钥认证';
   const via = host.jump ? ` · 跳板 ${host.jump}` : '';
   const auto = host.autoConnect ? ' · 启动自动连接' : '';
-  els.sshHostMeta.textContent = `${host.status === 'online' ? `${auth} · 每 3 秒刷新` : auth}${via}${auto}`;
+  const refreshSeconds = Math.max(1, Math.min(60, Number(state.sshRefreshSeconds) || 3));
+  els.sshHostMeta.textContent = `${host.status === 'online' ? `${auth} · 每 ${refreshSeconds} 秒刷新` : auth}${via}${auto}`;
   els.sshHostError.textContent = host.error || '';
   els.sshHostError.classList.toggle('is-visible', Boolean(host.error));
   const hostKeyError = host.errorInfo?.type === 'hostkey' || /(指纹|IDENTIFICATION|Host key)/i.test(host.error || '');
