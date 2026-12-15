@@ -8,6 +8,7 @@ mod history;
 mod network;
 mod notifier;
 mod ssh;
+mod ssh_client;
 mod ssh_metrics;
 mod updater;
 mod utils;

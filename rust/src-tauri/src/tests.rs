@@ -3,7 +3,7 @@ use crate::config::{normalize_alert_settings, AlertSettings, Host, TempTheme, Th
 use crate::history::MetricHistory;
 use crate::ssh::HostView;
 use crate::ssh_metrics::{
-    build_forward_args, build_monitor_args, parse_gpu, parse_memory_details, parse_metrics_block,
+    build_monitor_script, parse_gpu, parse_jump_spec, parse_memory_details, parse_metrics_block,
     parse_stat, validate_forward_input, validate_host_input, DiskInfo, GpuInfo, MemoryInfo,
     Metrics,
 };
@@ -155,7 +155,7 @@ fn parse_gpu_and_memory_details() {
 }
 
 #[test]
-fn validates_hosts_forwards_and_builds_args() {
+fn validates_hosts_forwards_and_scripts() {
     let valid = validate_host_input(&Host {
         name: String::new(),
         host: "example.com".to_string(),
@@ -186,9 +186,7 @@ fn validates_hosts_forwards_and_builds_args() {
     )
     .unwrap();
     assert_eq!(forward.name, "远程转发 6006 → 6007");
-    let args = build_forward_args(&valid, &forward, "/tmp/kh");
-    assert!(args.contains(&"-R".to_string()));
-    assert!(args.contains(&"[::1]:6006:127.0.0.1:6007".to_string()));
+    assert_eq!(forward.bind_host, "::1");
 
     let jump_host = validate_host_input(&Host {
         host: "target.local".to_string(),
@@ -196,11 +194,13 @@ fn validates_hosts_forwards_and_builds_args() {
         ..sample_host()
     })
     .unwrap();
-    let monitor = build_monitor_args(&jump_host, "/tmp/kh", 5);
-    let script = monitor.last().unwrap();
+    let jump = parse_jump_spec(&jump_host.jump).unwrap();
+    assert_eq!(jump.username, "me");
+    assert_eq!(jump.host, "jump.local");
+    assert_eq!(jump.port, 2200);
+    let script = build_monitor_script(5);
     assert!(script.contains("DFD_BEGIN"));
     assert!(script.contains("sleep 5"));
-    assert!(monitor.iter().any(|arg| arg.contains("ProxyCommand=ssh") && arg.contains("-p 2200")));
 }
 
 #[test]

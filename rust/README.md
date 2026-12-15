@@ -6,7 +6,7 @@ Tauri 2 + Rust 实现，前端复用 Electron 版的 HTML/CSS/JS，`ui/bridge.js
 
 - `src-tauri/`：Rust 后端
   - `config.rs`：配置存储、Alert/TempTheme 规范化
-  - `ssh_metrics.rs` / `ssh.rs`：SSH 主机/转发、指标采集解析、内存/CPU 详情、known_hosts
+  - `ssh_client.rs` / `ssh_metrics.rs` / `ssh.rs`：内嵌 SSH（russh，不依赖系统 `ssh` 命令）、主机/转发、指标采集解析、内存/CPU 详情、known_hosts
   - `network.rs`：UDP 发现、配对、HTTP 接收、发送队列、进度与 SHA-256 校验
   - `history.rs` / `alerts.rs` / `notifier.rs`：7 天分钟级历史、阈值告警、系统通知/Webhook/SMTP
   - `web_monitor.rs`：局域网只读 Web 面板（静态资源内嵌）
@@ -32,10 +32,10 @@ npm run build        # tauri build：生成 .app 与 DMG
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-产物示例（0.1.0，macOS arm64）：
+产物示例（0.1.1，macOS arm64）：
 
 - `src-tauri/target/release/bundle/macos/DeskFlow Drop.app`（约 22 MB）
-- `src-tauri/target/release/bundle/dmg/DeskFlow Drop_0.1.0_aarch64.dmg`（约 3 MB）
+- `src-tauri/target/release/bundle/dmg/DeskFlow Drop_0.1.1_aarch64.dmg`（约 3 MB）
 
 ## 已迁移
 

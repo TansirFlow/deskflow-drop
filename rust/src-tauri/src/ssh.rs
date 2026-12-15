@@ -1,22 +1,21 @@
 use crate::config::{ConfigStore, Forward, Host};
+use crate::ssh_client::{self, RemoteTarget, SshConnection};
 use crate::ssh_metrics::{
-    build_detail_monitor_args, build_detail_snapshot_args, build_forward_args, build_memory_args,
-    build_monitor_args, build_test_args, describe_error, describe_forward_error,
-    extract_host_key_error, is_fatal_error, normalize_known_host_key, parse_jump_spec,
-    parse_memory_details, parse_metrics_block, sanitize_host_record, ssh_known_host_keys,
-    validate_forward_input, validate_host_input, CpuSnapshot, HostKeyInfo, MemoryDetails, Metrics,
+    build_detail_monitor_script, build_detail_snapshot_script, build_memory_script,
+    build_monitor_script, describe_error, describe_forward_error, extract_host_key_error,
+    is_fatal_error, normalize_known_host_key, parse_jump_spec, parse_memory_details,
+    parse_metrics_block, sanitize_host_record, ssh_known_host_keys, validate_forward_input,
+    validate_host_input, CpuSnapshot, HostKeyInfo, MemoryDetails, Metrics,
 };
+use russh::ChannelMsg;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter};
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
-use tokio::process::Command;
 use tokio_util::sync::CancellationToken;
 
 const RETRY_DELAYS: [u64; 5] = [2000, 4000, 8000, 16000, 30000];
@@ -98,8 +97,6 @@ pub struct SshManager {
     store: Arc<ConfigStore>,
     app: AppHandle,
     known_hosts_path: PathBuf,
-    ssh_binary: String,
-    available: Arc<AtomicBool>,
     runtime: Arc<Mutex<Runtime>>,
     metrics_hook: Arc<Mutex<Option<MetricsHook>>>,
 }
@@ -111,8 +108,6 @@ impl SshManager {
             store,
             app,
             known_hosts_path,
-            ssh_binary: "ssh".to_string(),
-            available: Arc::new(AtomicBool::new(false)),
             runtime: Arc::new(Mutex::new(Runtime::default())),
             metrics_hook: Arc::new(Mutex::new(None)),
         }
@@ -123,7 +118,7 @@ impl SshManager {
     }
 
     pub fn available(&self) -> bool {
-        self.available.load(Ordering::Relaxed)
+        true
     }
 
     fn config(&self) -> crate::config::AppConfig {
@@ -142,31 +137,11 @@ impl SshManager {
         self.config().ssh_refresh_seconds.clamp(1, 60)
     }
 
-    fn known_hosts_string(&self) -> String {
-        self.known_hosts_path.to_string_lossy().to_string()
-    }
-
-    pub async fn check_available(&self) -> bool {
-        let mut command = Command::new(&self.ssh_binary);
-        command
-            .arg("-V")
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .kill_on_drop(true);
-        hide_console(&mut command);
-        matches!(tokio::time::timeout(Duration::from_secs(3), command.status()).await, Ok(Ok(status)) if status.success())
-    }
-
     pub async fn start(&self) {
-        let available = self.check_available().await;
-        self.available.store(available, Ordering::Relaxed);
         self.emit_update("config", "");
-        if available {
-            for host in self.hosts() {
-                if host.auto_connect {
-                    let _ = self.connect(&host.id);
-                }
+        for host in self.hosts() {
+            if host.auto_connect {
+                let _ = self.connect(&host.id);
             }
         }
     }
@@ -302,22 +277,7 @@ impl SshManager {
         mutate(connection);
     }
 
-    fn command(&self, args: &[String]) -> Command {
-        let mut command = Command::new(&self.ssh_binary);
-        command
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true);
-        hide_console(&mut command);
-        command
-    }
-
     pub fn connect(&self, host_id: &str) -> Result<HostView, String> {
-        if !self.available() {
-            return Err("未找到 ssh 命令，请先安装 OpenSSH 客户端".to_string());
-        }
         if !self.hosts().iter().any(|item| item.id == host_id) {
             return Err("主机不存在".to_string());
         }
@@ -351,6 +311,14 @@ impl SshManager {
         self.host_state(host_id)
     }
 
+    async fn wait_retry(&self, token: &CancellationToken, attempt: u32) -> bool {
+        let delay = RETRY_DELAYS[(attempt.saturating_sub(1) as usize).min(RETRY_DELAYS.len() - 1)];
+        tokio::select! {
+            _ = token.cancelled() => false,
+            _ = tokio::time::sleep(Duration::from_millis(delay)) => true,
+        }
+    }
+
     async fn monitor_loop(&self, host_id: String, token: CancellationToken) {
         let mut attempt: u32 = 0;
         loop {
@@ -375,24 +343,31 @@ impl SshManager {
             });
             self.emit_update("status", &host_id);
 
-            let args = build_monitor_args(&host, &self.known_hosts_string(), self.refresh_seconds());
-            let mut child = match self.command(&args).spawn() {
-                Ok(child) => child,
-                Err(error) => {
-                    self.mark_failure(&host_id, &format!("未找到 ssh 命令：{error}"), "");
-                    return;
+            let script = build_monitor_script(self.refresh_seconds());
+            let result = tokio::select! {
+                _ = token.cancelled() => return,
+                result = ssh_client::exec_stream(&host, &self.known_hosts_path, &script) => result,
+            };
+            let mut exec = match result {
+                Ok(exec) => exec,
+                Err(raw) => {
+                    if token.is_cancelled() {
+                        return;
+                    }
+                    let message = describe_error(&raw);
+                    let host_key_error = self.mark_failure(&host_id, &message, &raw);
+                    if host_key_error.is_some() || is_fatal_error(&raw) {
+                        return;
+                    }
+                    attempt += 1;
+                    if !self.wait_retry(&token, attempt).await {
+                        return;
+                    }
+                    continue;
                 }
             };
-            let stderr = Arc::new(Mutex::new(String::new()));
-            if let Some(stderr_pipe) = child.stderr.take() {
-                spawn_stderr_reader(stderr_pipe, stderr.clone());
-            }
-            let Some(stdout) = child.stdout.take() else {
-                self.mark_failure(&host_id, "无法读取 SSH 输出", "");
-                return;
-            };
-            let mut reader = BufReader::new(stdout);
-            let mut buffer: Vec<u8> = Vec::new();
+            let mut stderr_text = String::new();
+            let mut stdout = LineBuffer::default();
             let mut block: Vec<String> = Vec::new();
             let mut overflow = false;
             let mut last_cpu: Option<CpuSnapshot> = None;
@@ -401,93 +376,89 @@ impl SshManager {
             let mut end_reason: Option<String> = None;
 
             loop {
-                buffer.clear();
                 tokio::select! {
                     _ = token.cancelled() => {
-                        let _ = child.kill().await;
+                        exec.disconnect().await;
                         return;
                     }
                     _ = &mut first_frame_timer, if !online => {
                         end_reason = Some("连接超时：15 秒内没有收到远端指标".to_string());
-                        let _ = child.kill().await;
+                        exec.disconnect().await;
                         break;
                     }
-                    read = reader.read_until(b'\n', &mut buffer) => {
-                        match read {
-                            Ok(0) => {
-                                break;
-                            }
-                            Ok(_) => {
-                                let raw = String::from_utf8_lossy(&buffer);
-                                let line = raw.trim_end_matches(['\n', '\r']);
-                                if line == "DFD_BEGIN" {
-                                    block = vec![line.to_string()];
-                                    overflow = false;
-                                } else if line == "DFD_END" {
-                                    if !overflow {
-                                        if let Some((metrics, next_cpu)) = parse_metrics_block(&block, last_cpu.as_ref()) {
-                                            if let Some(next) = next_cpu {
-                                                last_cpu = Some(next);
-                                            }
-                                            let was_online = self.runtime.lock().unwrap()
-                                                .connections.get(&host_id)
-                                                .map(|connection| connection.was_online)
-                                                .unwrap_or(false);
-                                            self.set_connection(&host_id, |connection| {
-                                                connection.status = "online".to_string();
-                                                connection.error.clear();
-                                                connection.error_info = None;
-                                                connection.metrics = Some(metrics);
-                                                connection.connected_at = connection.connected_at.or_else(|| Some(now_millis()));
-                                                connection.was_online = true;
-                                            });
-                                            online = true;
-                                            attempt = 0;
-                                            self.emit_update("metrics", &host_id);
-                                            if std::env::var_os("DESKFLOW_DEBUG").is_some() {
-                                                if let Ok(view) = self.host_state(&host_id) {
-                                                    if let Some(metrics) = view.metrics {
-                                                        eprintln!(
-                                                            "[dfd] metrics host={} cpu={:?} cores={:?} mem={:?} gpus={} processes={}",
-                                                            host_id,
-                                                            metrics.cpu_percent,
-                                                            metrics.cores,
-                                                            metrics.memory.as_ref().map(|memory| memory.percent),
-                                                            metrics.gpus.len(),
-                                                            metrics.processes.len()
-                                                        );
+                    message = exec.next() => {
+                        match message {
+                            None => break,
+                            Some(ChannelMsg::Data { data }) => {
+                                for line in stdout.push(&data) {
+                                    let line = line.as_str();
+                                    if line == "DFD_BEGIN" {
+                                        block = vec![line.to_string()];
+                                        overflow = false;
+                                    } else if line == "DFD_END" {
+                                        if !overflow {
+                                            if let Some((metrics, next_cpu)) = parse_metrics_block(&block, last_cpu.as_ref()) {
+                                                if let Some(next) = next_cpu {
+                                                    last_cpu = Some(next);
+                                                }
+                                                let was_online = self.runtime.lock().unwrap()
+                                                    .connections.get(&host_id)
+                                                    .map(|connection| connection.was_online)
+                                                    .unwrap_or(false);
+                                                self.set_connection(&host_id, |connection| {
+                                                    connection.status = "online".to_string();
+                                                    connection.error.clear();
+                                                    connection.error_info = None;
+                                                    connection.metrics = Some(metrics);
+                                                    connection.connected_at = connection.connected_at.or_else(|| Some(now_millis()));
+                                                    connection.was_online = true;
+                                                });
+                                                online = true;
+                                                attempt = 0;
+                                                self.emit_update("metrics", &host_id);
+                                                if std::env::var_os("DESKFLOW_DEBUG").is_some() {
+                                                    if let Ok(view) = self.host_state(&host_id) {
+                                                        if let Some(metrics) = view.metrics {
+                                                            eprintln!(
+                                                                "[dfd] metrics host={} cpu={:?} cores={:?} mem={:?} gpus={} processes={}",
+                                                                host_id,
+                                                                metrics.cpu_percent,
+                                                                metrics.cores,
+                                                                metrics.memory.as_ref().map(|memory| memory.percent),
+                                                                metrics.gpus.len(),
+                                                                metrics.processes.len()
+                                                            );
+                                                        }
                                                     }
                                                 }
-                                            }
-                                            self.emit_metrics_hook();
-                                            if !was_online {
-                                                self.start_auto_forwards(&host_id);
+                                                self.emit_metrics_hook();
+                                                if !was_online {
+                                                    self.start_auto_forwards(&host_id);
+                                                }
                                             }
                                         }
-                                    }
-                                    block.clear();
-                                    overflow = false;
-                                } else if line.starts_with("DFD_") {
-                                    if block.len() >= MAX_FRAME_LINES {
-                                        overflow = true;
-                                    } else {
-                                        block.push(line.to_string());
+                                        block.clear();
+                                        overflow = false;
+                                    } else if line.starts_with("DFD_") {
+                                        if block.len() >= MAX_FRAME_LINES {
+                                            overflow = true;
+                                        } else {
+                                            block.push(line.to_string());
+                                        }
                                     }
                                 }
                             }
-                            Err(error) => {
-                                end_reason = Some(format!("读取 SSH 输出失败：{error}"));
-                                break;
-                            }
+                            Some(ChannelMsg::ExtendedData { data, .. }) => append_stderr_text(&mut stderr_text, &data),
+                            Some(ChannelMsg::Close) => break,
+                            Some(_) => {}
                         }
                     }
                 }
             }
-            let _ = child.kill().await;
+            exec.disconnect().await;
             if token.is_cancelled() {
                 return;
             }
-            let stderr_text = stderr.lock().unwrap().clone();
             let message = match end_reason {
                 Some(reason) => reason,
                 None => describe_error(if stderr_text.is_empty() { "SSH 连接已退出" } else { &stderr_text }),
@@ -498,10 +469,8 @@ impl SshManager {
                 return;
             }
             attempt += 1;
-            let delay = RETRY_DELAYS[((attempt - 1) as usize).min(RETRY_DELAYS.len() - 1)];
-            tokio::select! {
-                _ = token.cancelled() => return,
-                _ = tokio::time::sleep(Duration::from_millis(delay)) => {}
+            if !self.wait_retry(&token, attempt).await {
+                return;
             }
         }
     }
@@ -969,55 +938,116 @@ impl SshManager {
     }
 
     async fn forward_loop(&self, rule_id: String, host: Host, rule: Forward, token: CancellationToken) {
-        let args = build_forward_args(&host, &rule, &self.known_hosts_string());
-        let mut child = match self.command(&args).spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                self.set_forward_state(&rule_id, "error", &error.to_string(), &rule.host_id);
-                return;
-            }
+        let remote_target = if rule.direction == "remote" {
+            Some(RemoteTarget {
+                host: rule.target_host.clone(),
+                port: rule.target_port as u16,
+            })
+        } else {
+            None
         };
-        let stderr = Arc::new(Mutex::new(String::new()));
-        if let Some(stderr_pipe) = child.stderr.take() {
-            spawn_stderr_reader(stderr_pipe, stderr.clone());
-        }
-        let started = tokio::select! {
-            _ = token.cancelled() => {
-                let _ = child.kill().await;
-                return;
-            }
-            status = child.wait() => {
-                let stderr_text = stderr.lock().unwrap().clone();
-                let message = describe_forward_error(&stderr_text);
-                let message = if message.is_empty() {
-                    format!("SSH 转发已退出（{}）", status.map(|value| value.to_string()).unwrap_or_default())
-                } else {
-                    message
-                };
-                self.set_forward_state(&rule_id, "error", &message, &rule.host_id);
-                return;
-            }
-            _ = tokio::time::sleep(Duration::from_millis(1200)) => true,
+        let result = tokio::select! {
+            _ = token.cancelled() => return,
+            result = SshConnection::connect(&host, &self.known_hosts_path, remote_target) => result,
         };
-        if started {
-            self.set_forward_state(&rule_id, "running", "", &rule.host_id);
-        }
-        tokio::select! {
-            _ = token.cancelled() => {
-                let _ = child.kill().await;
-            }
-            status = child.wait() => {
+        let connection = match result {
+            Ok(connection) => Arc::new(connection),
+            Err(raw) => {
                 if token.is_cancelled() {
                     return;
                 }
-                let stderr_text = stderr.lock().unwrap().clone();
-                let message = describe_forward_error(&stderr_text);
-                let message = if message.is_empty() {
-                    format!("SSH 转发已退出（{}）", status.map(|value| value.to_string()).unwrap_or_default())
-                } else {
-                    message
-                };
+                let message = describe_forward_error(&raw);
+                let message = if message.is_empty() { raw } else { message };
                 self.set_forward_state(&rule_id, "error", &message, &rule.host_id);
+                return;
+            }
+        };
+        if rule.direction == "remote" {
+            let bind_host = rule.bind_host.clone();
+            let bind_port = rule.bind_port as u16;
+            if let Err(raw) = connection.tcpip_forward(&bind_host, bind_port).await {
+                connection.disconnect().await;
+                let message = describe_forward_error(&raw);
+                let message = if message.is_empty() { raw } else { message };
+                self.set_forward_state(&rule_id, "error", &message, &rule.host_id);
+                return;
+            }
+            self.set_forward_state(&rule_id, "running", "", &rule.host_id);
+            loop {
+                tokio::select! {
+                    _ = token.cancelled() => {
+                        connection.cancel_tcpip_forward(&bind_host, bind_port).await;
+                        connection.disconnect().await;
+                        return;
+                    }
+                    _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                        if connection.is_closed() {
+                            self.set_forward_state(&rule_id, "error", "SSH 连接已断开，转发已停止", &rule.host_id);
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let bind_host = rule.bind_host.trim_matches(|character| character == '[' || character == ']');
+        let listener = match tokio::net::TcpListener::bind((bind_host, rule.bind_port as u16)).await {
+            Ok(listener) => listener,
+            Err(error) => {
+                connection.disconnect().await;
+                let raw = if error.kind() == std::io::ErrorKind::AddrInUse {
+                    "address already in use".to_string()
+                } else {
+                    format!("bind failed: {error}")
+                };
+                let message = describe_forward_error(&raw);
+                let message = if message.is_empty() { raw } else { message };
+                self.set_forward_state(&rule_id, "error", &message, &rule.host_id);
+                return;
+            }
+        };
+        self.set_forward_state(&rule_id, "running", "", &rule.host_id);
+        loop {
+            tokio::select! {
+                _ = token.cancelled() => {
+                    connection.disconnect().await;
+                    return;
+                }
+                _ = tokio::time::sleep(Duration::from_millis(500)) => {
+                    if connection.is_closed() {
+                        self.set_forward_state(&rule_id, "error", "SSH 连接已断开，转发已停止", &rule.host_id);
+                        return;
+                    }
+                }
+                accepted = listener.accept() => {
+                    match accepted {
+                        Ok((tcp, origin)) => {
+                            let connection = connection.clone();
+                            let target_host = rule.target_host.clone();
+                            let target_port = rule.target_port as u16;
+                            tokio::spawn(async move {
+                                match connection.open_direct_tcpip(&target_host, target_port, origin).await {
+                                    Ok(channel) => {
+                                        let mut stream = channel.into_stream();
+                                        let mut tcp = tcp;
+                                        if let Err(error) = tokio::io::copy_bidirectional(&mut stream, &mut tcp).await {
+                                            if std::env::var_os("DESKFLOW_DEBUG").is_some() {
+                                                eprintln!("[dfd] forward copy ended: {error}");
+                                            }
+                                        }
+                                    }
+                                    Err(error) => {
+                                        if std::env::var_os("DESKFLOW_DEBUG").is_some() {
+                                            eprintln!("[dfd] forward open failed: {error}");
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        Err(_) => {
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                    }
+                }
             }
         }
     }
@@ -1169,50 +1199,60 @@ impl SshManager {
     }
 
     pub async fn test_host(&self, input: &Host) -> Result<serde_json::Value, String> {
-        if !self.available() {
-            return Err("未找到 ssh 命令，请先安装 OpenSSH 客户端".to_string());
-        }
         let host = validate_host_input(input)?;
-        let args = build_test_args(&host, &self.known_hosts_string());
-        let (code, stdout, stderr) = run_capture(&args, &self.ssh_binary, Duration::from_secs(15)).await?;
+        let command = "printf 'DFD_OK '; uname -s 2>/dev/null || echo unknown; hostname 2>/dev/null || true";
+        let (code, stdout, stderr) =
+            ssh_client::exec_capture(&host, &self.known_hosts_path, command, Duration::from_secs(15))
+                .await
+                .map_err(|raw| describe_error(&raw))?;
         if code == 0 && stdout.contains("DFD_OK") {
             Ok(json!({ "ok": true, "output": stdout.trim() }))
         } else {
             let message = describe_error(if stderr.is_empty() { &stdout } else { &stderr });
-            Err(if message.is_empty() { format!("SSH 退出码 {code}") } else { message })
+            Err(if message.is_empty() {
+                format!("SSH 退出码 {code}")
+            } else {
+                message
+            })
         }
     }
 
     pub async fn memory_details(&self, host_id: &str) -> Result<MemoryDetails, String> {
-        if !self.available() {
-            return Err("未找到 ssh 命令，请先安装 OpenSSH 客户端".to_string());
-        }
         let host = self
             .hosts()
             .into_iter()
             .find(|host| host.id == host_id)
             .ok_or_else(|| "主机不存在".to_string())?;
-        let args = build_memory_args(&host, &self.known_hosts_string());
-        let (code, stdout, stderr) = run_capture(&args, &self.ssh_binary, Duration::from_secs(15)).await?;
+        let script = build_memory_script();
+        let (code, stdout, stderr) =
+            ssh_client::exec_capture(&host, &self.known_hosts_path, &script, Duration::from_secs(15))
+                .await
+                .map_err(|raw| describe_error(&raw))?;
         if stdout.contains("DFD_MEMEND") {
-            Ok(parse_memory_details(&stdout.lines().map(|line| line.to_string()).collect::<Vec<_>>()))
+            Ok(parse_memory_details(
+                &stdout.lines().map(|line| line.to_string()).collect::<Vec<_>>(),
+            ))
         } else {
             let message = describe_error(if stderr.is_empty() { &stdout } else { &stderr });
-            Err(if message.is_empty() { format!("SSH 退出码 {code}") } else { message })
+            Err(if message.is_empty() {
+                format!("SSH 退出码 {code}")
+            } else {
+                message
+            })
         }
     }
 
     pub async fn cpu_details(&self, host_id: &str) -> Result<Metrics, String> {
-        if !self.available() {
-            return Err("未找到 ssh 命令，请先安装 OpenSSH 客户端".to_string());
-        }
         let host = self
             .hosts()
             .into_iter()
             .find(|host| host.id == host_id)
             .ok_or_else(|| "主机不存在".to_string())?;
-        let args = build_detail_snapshot_args(&host, &self.known_hosts_string());
-        let (code, stdout, stderr) = run_capture(&args, &self.ssh_binary, Duration::from_secs(15)).await?;
+        let script = build_detail_snapshot_script();
+        let (code, stdout, stderr) =
+            ssh_client::exec_capture(&host, &self.known_hosts_path, &script, Duration::from_secs(15))
+                .await
+                .map_err(|raw| describe_error(&raw))?;
         let mut block: Vec<String> = Vec::new();
         let mut overflow = false;
         let mut last_cpu: Option<CpuSnapshot> = None;
@@ -1250,9 +1290,6 @@ impl SshManager {
     }
 
     pub fn start_cpu_details(&self, host_id: &str) -> Result<bool, String> {
-        if !self.available() {
-            return Err("未找到 ssh 命令，请先安装 OpenSSH 客户端".to_string());
-        }
         let host = self
             .hosts()
             .into_iter()
@@ -1275,89 +1312,86 @@ impl SshManager {
     }
 
     async fn detail_loop(&self, host_id: String, host: Host, token: CancellationToken) {
-        let args = build_detail_monitor_args(&host, &self.known_hosts_string(), self.refresh_seconds());
-        let mut child = match self.command(&args).spawn() {
-            Ok(child) => child,
-            Err(error) => {
-                self.emit_cpu_detail_error(&host_id, error.to_string());
-                self.runtime.lock().unwrap().detail_tokens.remove(&host_id);
+        let script = build_detail_monitor_script(self.refresh_seconds());
+        let result = tokio::select! {
+            _ = token.cancelled() => return,
+            result = ssh_client::exec_stream(&host, &self.known_hosts_path, &script) => result,
+        };
+        let mut exec = match result {
+            Ok(exec) => exec,
+            Err(raw) => {
+                if !token.is_cancelled() {
+                    self.emit_cpu_detail_error(&host_id, describe_error(&raw));
+                    self.runtime.lock().unwrap().detail_tokens.remove(&host_id);
+                }
                 return;
             }
         };
-        let stderr = Arc::new(Mutex::new(String::new()));
-        if let Some(stderr_pipe) = child.stderr.take() {
-            spawn_stderr_reader(stderr_pipe, stderr.clone());
-        }
-        let Some(stdout) = child.stdout.take() else {
-            self.emit_cpu_detail_error(&host_id, "无法读取 CPU 详情输出".to_string());
-            return;
-        };
-        let mut reader = BufReader::new(stdout);
-        let mut buffer: Vec<u8> = Vec::new();
+        let mut stderr_text = String::new();
+        let mut stdout = LineBuffer::default();
         let mut block: Vec<String> = Vec::new();
         let mut overflow = false;
         let mut last_cpu: Option<CpuSnapshot> = None;
         let mut got_frame = false;
         let mut first_frame_timer = Box::pin(tokio::time::sleep(FIRST_FRAME_TIMEOUT));
         loop {
-            buffer.clear();
             tokio::select! {
                 _ = token.cancelled() => {
-                    let _ = child.kill().await;
+                    exec.disconnect().await;
                     return;
                 }
                 _ = &mut first_frame_timer, if !got_frame => {
                     self.emit_cpu_detail_error(&host_id, "CPU 详情采样超时".to_string());
-                    let _ = child.kill().await;
+                    exec.disconnect().await;
                     break;
                 }
-                read = reader.read_until(b'\n', &mut buffer) => {
-                    match read {
-                        Ok(0) => break,
-                        Ok(_) => {
-                            let raw = String::from_utf8_lossy(&buffer);
-                            let line = raw.trim_end_matches(['\n', '\r']);
-                            if line == "DFD_BEGIN" {
-                                block = vec![line.to_string()];
-                                overflow = false;
-                            } else if line == "DFD_END" {
-                                if !overflow {
-                                    if let Some((metrics, next_cpu)) = parse_metrics_block(&block, last_cpu.as_ref()) {
-                                        if let Some(next) = next_cpu {
-                                            last_cpu = Some(next);
+                message = exec.next() => {
+                    match message {
+                        None => break,
+                        Some(ChannelMsg::Data { data }) => {
+                            for line in stdout.push(&data) {
+                                let line = line.as_str();
+                                if line == "DFD_BEGIN" {
+                                    block = vec![line.to_string()];
+                                    overflow = false;
+                                } else if line == "DFD_END" {
+                                    if !overflow {
+                                        if let Some((metrics, next_cpu)) = parse_metrics_block(&block, last_cpu.as_ref()) {
+                                            if let Some(next) = next_cpu {
+                                                last_cpu = Some(next);
+                                            }
+                                            got_frame = true;
+                                            let _ = self.app.emit("cpu-detail", &CpuDetailEvent {
+                                                host_id: host_id.clone(),
+                                                metrics: Some(metrics),
+                                                error: None,
+                                            });
                                         }
-                                        got_frame = true;
-                                        let _ = self.app.emit("cpu-detail", &CpuDetailEvent {
-                                            host_id: host_id.clone(),
-                                            metrics: Some(metrics),
-                                            error: None,
-                                        });
                                     }
-                                }
-                                block.clear();
-                                overflow = false;
-                            } else if line.starts_with("DFD_") {
-                                if block.len() >= MAX_FRAME_LINES {
-                                    overflow = true;
-                                } else {
-                                    block.push(line.to_string());
+                                    block.clear();
+                                    overflow = false;
+                                } else if line.starts_with("DFD_") {
+                                    if block.len() >= MAX_FRAME_LINES {
+                                        overflow = true;
+                                    } else {
+                                        block.push(line.to_string());
+                                    }
                                 }
                             }
                         }
-                        Err(error) => {
-                            self.emit_cpu_detail_error(&host_id, format!("读取 CPU 详情失败：{error}"));
-                            break;
-                        }
+                        Some(ChannelMsg::ExtendedData { data, .. }) => append_stderr_text(&mut stderr_text, &data),
+                        Some(ChannelMsg::Close) => break,
+                        Some(_) => {}
                     }
                 }
             }
         }
-        let _ = child.kill().await;
-        if !token.is_cancelled() {
-            let stderr_text = stderr.lock().unwrap().clone();
-            if !stderr_text.trim().is_empty() {
-                self.emit_cpu_detail_error(&host_id, describe_error(&stderr_text));
-            }
+        exec.disconnect().await;
+        if token.is_cancelled() {
+            return;
+        }
+        if !stderr_text.trim().is_empty() {
+            self.emit_cpu_detail_error(&host_id, describe_error(&stderr_text));
         }
         self.runtime.lock().unwrap().detail_tokens.remove(&host_id);
     }
@@ -1381,79 +1415,38 @@ impl SshManager {
     }
 }
 
-fn hide_console(command: &mut Command) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = command;
-    }
+#[derive(Default)]
+struct LineBuffer {
+    pending: Vec<u8>,
 }
 
-fn spawn_stderr_reader<R>(stderr: R, buffer: Arc<Mutex<String>>)
-where
-    R: tokio::io::AsyncRead + Unpin + Send + 'static,
-{
-    tauri::async_runtime::spawn(async move {
-        let mut reader = BufReader::new(stderr);
-        let mut chunk: Vec<u8> = Vec::new();
-        loop {
-            chunk.clear();
-            match reader.read_until(b'\n', &mut chunk).await {
-                Ok(0) => break,
-                Ok(_) => {
-                    let text = String::from_utf8_lossy(&chunk);
-                    let mut target = buffer.lock().unwrap();
-                    target.push_str(&text);
-                    if target.len() > LOG_LIMIT {
-                        let keep_from = target.len() - LOG_LIMIT;
-                        *target = target[keep_from..].to_string();
-                    }
-                }
-                Err(_) => break,
+impl LineBuffer {
+    fn push(&mut self, data: &[u8]) -> Vec<String> {
+        self.pending.extend_from_slice(data);
+        let mut lines = Vec::new();
+        while let Some(position) = self.pending.iter().position(|byte| *byte == b'\n') {
+            let mut line: Vec<u8> = self.pending.drain(..=position).collect();
+            if line.last() == Some(&b'\n') {
+                line.pop();
             }
+            if line.last() == Some(&b'\r') {
+                line.pop();
+            }
+            lines.push(String::from_utf8_lossy(&line).to_string());
         }
-    });
+        lines
+    }
 }
 
-async fn run_capture(args: &[String], binary: &str, timeout: Duration) -> Result<(i32, String, String), String> {
-    let mut command = Command::new(binary);
-    command
-        .args(args)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true);
-    hide_console(&mut command);
-    let mut child = command.spawn().map_err(|error| format!("未找到 ssh 命令：{error}"))?;
-    let stdout = child.stdout.take();
-    let stderr = child.stderr.take();
-    let stdout_task = stdout.map(|pipe| tauri::async_runtime::spawn(async move {
-        let mut reader = BufReader::new(pipe);
-        let mut data = Vec::new();
-        let _ = reader.read_to_end(&mut data).await;
-        String::from_utf8_lossy(&data).to_string()
-    }));
-    let stderr_task = stderr.map(|pipe| tauri::async_runtime::spawn(async move {
-        let mut reader = BufReader::new(pipe);
-        let mut data = Vec::new();
-        let _ = reader.read_to_end(&mut data).await;
-        String::from_utf8_lossy(&data).to_string()
-    }));
-    let status = match tokio::time::timeout(timeout, child.wait()).await {
-        Ok(Ok(status)) => status,
-        Ok(Err(error)) => return Err(error.to_string()),
-        Err(_) => {
-            let _ = child.kill().await;
-            return Err("连接超时，请检查网络、端口和私钥".to_string());
+fn append_stderr_text(buffer: &mut String, data: &[u8]) {
+    buffer.push_str(&String::from_utf8_lossy(data));
+    if buffer.len() > LOG_LIMIT {
+        let mut cut = buffer.len() - LOG_LIMIT;
+        while cut < buffer.len() && !buffer.is_char_boundary(cut) {
+            cut += 1;
         }
-    };
-    let stdout = if let Some(task) = stdout_task { task.await.unwrap_or_default() } else { String::new() };
-    let stderr = if let Some(task) = stderr_task { task.await.unwrap_or_default() } else { String::new() };
-    Ok((status.code().unwrap_or(-1), stdout, stderr))
+        *buffer = buffer[cut..].to_string();
+    }
 }
 
 fn now_millis() -> u64 {
