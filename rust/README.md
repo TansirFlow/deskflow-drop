@@ -33,10 +33,10 @@ npm run build        # tauri build：生成 .app 与 DMG
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-产物示例（0.2.0，macOS arm64）：
+产物示例（0.2.1，macOS arm64）：
 
 - `src-tauri/target/release/bundle/macos/DeskFlow Drop.app`（约 22 MB）
-- `src-tauri/target/release/bundle/dmg/DeskFlow Drop_0.2.0_aarch64.dmg`（约 3 MB）
+- `src-tauri/target/release/bundle/dmg/DeskFlow Drop_0.2.1_aarch64.dmg`（约 3 MB）
 
 ## 已迁移
 

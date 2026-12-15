@@ -609,6 +609,7 @@ function renderState() {
 
 function setPage(page) {
   document.body.dataset.page = page;
+  try { localStorage.setItem('dfd.page', page); } catch {}
   for (const tab of els.pageTabs) {
     tab.classList.toggle('is-active', tab.dataset.pageTarget === page);
   }
@@ -795,6 +796,7 @@ function renderSshHosts() {
     item.addEventListener('click', () => {
       if (host.id !== sshSelectedId) closeHostDetailDialogs();
       sshSelectedId = host.id;
+      try { localStorage.setItem('dfd.sshHost', host.id); } catch {}
       renderSsh();
     });
     grip.addEventListener('click', (event) => event.stopPropagation());
@@ -2789,6 +2791,12 @@ function bindEvents() {
 async function start() {
   document.body.dataset.platform = state.info.platform;
   bindEvents();
+  try {
+    const savedPage = localStorage.getItem('dfd.page');
+    if (savedPage && savedPage !== 'transfer' && ['ssh', 'notes'].includes(savedPage)) {
+      setPage(savedPage);
+    }
+  } catch {}
   renderState();
   if (!api) {
     toast('请在 Electron 桌面应用中使用此工具', 'error');
@@ -2798,6 +2806,12 @@ async function start() {
     state = await api.getState();
     document.body.dataset.platform = state.info.platform;
     selectedPeerId = state.connectedPeer?.peerId || '';
+    try {
+      const savedHost = localStorage.getItem('dfd.sshHost');
+      if (savedHost && state.sshHosts.some((host) => host.id === savedHost)) {
+        sshSelectedId = savedHost;
+      }
+    } catch {}
     renderState();
     initialStateLoaded = true;
     renderUpdateState();

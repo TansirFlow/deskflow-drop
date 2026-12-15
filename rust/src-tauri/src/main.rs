@@ -30,6 +30,7 @@ use network::{ConnectRequest, NetworkService, Peer};
 use serde_json::{json, Value};
 use ssh::{HostView, SshManager};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::menu::{Menu, MenuItem};
@@ -654,19 +655,20 @@ fn main() {
             }
             let _ = setup_tray(app);
             if let Some(window) = app.get_webview_window("main") {
-                let app_handle = app.handle().clone();
-                let win = window.clone();
-                window.on_window_event(move |event| match event {
-                    tauri::WindowEvent::CloseRequested { api, .. } => {
-                        api.prevent_close();
-                        hide_main_window(&app_handle);
-                    }
-                    tauri::WindowEvent::Resized(_) => {
-                        if win.is_minimized().unwrap_or(false) {
-                            hide_main_window(&app_handle);
+                attach_window_handlers(window, app.handle().clone());
+            }
+            #[cfg(target_os = "macos")]
+            {
+                let watcher_app = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        if let Some(window) = watcher_app.get_webview_window("main") {
+                            if window.is_minimized().unwrap_or(false) {
+                                let _ = window.close();
+                            }
                         }
                     }
-                    _ => {}
                 });
             }
             if start_web {
@@ -739,6 +741,11 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building DeskFlow Drop");
     app.run(|app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { api, code, .. } => {
+            if code.is_none() && HIDING_TO_TRAY.swap(false, Ordering::SeqCst) {
+                api.prevent_exit();
+            }
+        }
         tauri::RunEvent::Exit => {
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.network.stop();
@@ -753,21 +760,172 @@ fn main() {
     });
 }
 
-fn show_main_window(app: &tauri::AppHandle) {
-    if let Some(window) = app.get_webview_window("main") {
-        #[cfg(target_os = "macos")]
-        {
-            let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+#[derive(Clone, Copy)]
+struct WindowGeometry {
+    width: f64,
+    height: f64,
+    x: f64,
+    y: f64,
+    maximized: bool,
+}
+
+static WINDOW_GEOMETRY: Mutex<Option<WindowGeometry>> = Mutex::new(None);
+static HIDING_TO_TRAY: AtomicBool = AtomicBool::new(false);
+static WINDOW_CREATING: AtomicBool = AtomicBool::new(false);
+
+fn remember_window_geometry(window: &tauri::WebviewWindow) {
+    if window.is_minimized().unwrap_or(false) {
+        return;
+    }
+    let Ok(scale) = window.scale_factor() else {
+        return;
+    };
+    if scale <= 0.0 {
+        return;
+    }
+    let (Ok(size), Ok(position)) = (window.inner_size(), window.outer_position()) else {
+        return;
+    };
+    if size.width < 200 || size.height < 200 {
+        return;
+    }
+    let size = size.to_logical::<f64>(scale);
+    let position = position.to_logical::<f64>(scale);
+    let maximized = window.is_maximized().unwrap_or(false);
+    let mut geometry = WINDOW_GEOMETRY.lock().unwrap();
+    if maximized {
+        match geometry.as_mut() {
+            Some(existing) => existing.maximized = true,
+            None => {
+                *geometry = Some(WindowGeometry {
+                    width: size.width,
+                    height: size.height,
+                    x: position.x,
+                    y: position.y,
+                    maximized: true,
+                });
+            }
         }
-        let _ = window.unminimize();
+    } else {
+        *geometry = Some(WindowGeometry {
+            width: size.width,
+            height: size.height,
+            x: position.x,
+            y: position.y,
+            maximized: false,
+        });
+    }
+}
+
+fn geometry_is_visible(app: &tauri::AppHandle, geometry: &WindowGeometry) -> bool {
+    let Ok(monitors) = app.available_monitors() else {
+        return true;
+    };
+    if monitors.is_empty() {
+        return true;
+    }
+    monitors.iter().any(|monitor| {
+        let scale = monitor.scale_factor();
+        let origin = monitor.position().to_logical::<f64>(scale);
+        let size = monitor.size().to_logical::<f64>(scale);
+        geometry.x < origin.x + size.width
+            && geometry.x + geometry.width > origin.x
+            && geometry.y < origin.y + size.height
+            && geometry.y + geometry.height > origin.y
+    })
+}
+
+fn build_main_window(app: &tauri::AppHandle) -> Result<tauri::WebviewWindow, String> {
+    let config = app
+        .config()
+        .app
+        .windows
+        .first()
+        .cloned()
+        .ok_or_else(|| "缺少主窗口配置".to_string())?;
+    let mut builder = tauri::WebviewWindowBuilder::from_config(app, &config).map_err(|error| error.to_string())?;
+    if let Some(geometry) = *WINDOW_GEOMETRY.lock().unwrap() {
+        builder = builder.inner_size(geometry.width, geometry.height);
+        if geometry_is_visible(app, &geometry) {
+            builder = builder.position(geometry.x, geometry.y);
+        }
+        if geometry.maximized {
+            builder = builder.maximized(true);
+        }
+    }
+    let window = builder
+        .visible(true)
+        .focused(true)
+        .build()
+        .map_err(|error| error.to_string())?;
+    attach_window_handlers(window.clone(), app.clone());
+    Ok(window)
+}
+
+fn attach_window_handlers(window: tauri::WebviewWindow, app: tauri::AppHandle) {
+    let win = window.clone();
+    window.on_window_event(move |event| match event {
+        tauri::WindowEvent::CloseRequested { .. } => {
+            remember_window_geometry(&win);
+            HIDING_TO_TRAY.store(true, Ordering::SeqCst);
+            #[cfg(target_os = "macos")]
+            {
+                let _ = app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+            }
+        }
+        tauri::WindowEvent::Resized(_) => {
+            if win.is_minimized().unwrap_or(false) {
+                let _ = win.close();
+            } else {
+                remember_window_geometry(&win);
+            }
+        }
+        tauri::WindowEvent::Moved(_) => remember_window_geometry(&win),
+        _ => {}
+    });
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = app.set_activation_policy(tauri::ActivationPolicy::Regular);
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        if window.is_minimized().unwrap_or(false) {
+            let _ = window.unminimize();
+        }
         let _ = window.show();
         let _ = window.set_focus();
+        return;
     }
+    if WINDOW_CREATING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Some(window) = app.get_webview_window("main") {
+            if window.is_minimized().unwrap_or(false) {
+                let _ = window.unminimize();
+            }
+            let _ = window.show();
+            let _ = window.set_focus();
+        } else {
+            match build_main_window(&app) {
+                Ok(window) => {
+                    let _ = window.show();
+                    let _ = window.set_focus();
+                }
+                Err(error) => eprintln!("创建主窗口失败：{error}"),
+            }
+        }
+        WINDOW_CREATING.store(false, Ordering::SeqCst);
+    });
 }
 
 fn hide_main_window(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        let _ = window.hide();
+        remember_window_geometry(&window);
+        let _ = window.close();
     }
     #[cfg(target_os = "macos")]
     {
