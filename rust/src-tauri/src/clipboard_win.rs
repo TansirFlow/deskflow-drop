@@ -2,7 +2,7 @@ use crate::clipboard::{content_url, IncomingClipboard};
 use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::Duration;
@@ -52,7 +52,7 @@ enum ClipCommand {
     Set(Arc<Vec<VirtualFile>>),
 }
 
-static CLIPBOARD_SENDER: OnceLock<SyncSender<ClipCommand>> = OnceLock::new();
+static CLIPBOARD_SENDER: OnceLock<Sender<ClipCommand>> = OnceLock::new();
 static FORMAT_IDS: OnceLock<FormatIds> = OnceLock::new();
 static CLIPBOARD_READY: AtomicBool = AtomicBool::new(false);
 
@@ -168,9 +168,9 @@ fn clipboard_thread(receiver: Receiver<ClipCommand>) {
     }
 }
 
-fn clipboard_sender() -> &'static SyncSender<ClipCommand> {
+fn clipboard_sender() -> &'static Sender<ClipCommand> {
     CLIPBOARD_SENDER.get_or_init(|| {
-        let (sender, receiver) = mpsc::sync_channel::<ClipCommand>(4);
+        let (sender, receiver) = mpsc::channel::<ClipCommand>();
         let _ = thread::Builder::new()
             .name("dfd-clipboard".to_string())
             .spawn(move || clipboard_thread(receiver));

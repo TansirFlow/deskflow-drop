@@ -218,7 +218,7 @@ fn sanitize_component(value: &str, windows: bool) -> String {
 }
 
 fn sanitize_relative_path(raw: &str, windows: bool) -> Vec<String> {
-    raw.split(['/', '\\'])
+    raw.split('/')
         .filter(|part| !part.is_empty() && *part != "." && *part != "..")
         .map(|part| sanitize_component(part, windows))
         .collect()
@@ -422,3 +422,52 @@ pub fn shutdown(network: &NetworkService) {
 
 #[cfg(not(target_os = "macos"))]
 pub fn shutdown(_network: &NetworkService) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn sanitizes_display_paths_per_platform() {
+        let windows = sanitize_relative_path("../folder/aux.txt", true);
+        assert_eq!(windows, vec!["folder", "_aux.txt"]);
+        let windows_illegal = sanitize_relative_path("a<b>/c:d?.txt", true);
+        assert_eq!(windows_illegal, vec!["a_b_", "c_d_.txt"]);
+        let unix = sanitize_relative_path("a:b/c\\d.txt", false);
+        assert_eq!(unix, vec!["a:b", "c\\d.txt"]);
+        assert!(sanitize_relative_path(".././..", false).is_empty());
+    }
+
+    #[test]
+    fn collects_nested_manifest_and_builds_incoming() {
+        let root = std::env::current_dir()
+            .unwrap()
+            .join(".test-tmp")
+            .join(format!("clipboard_manifest_{}", uuid::Uuid::new_v4()));
+        let folder = root.join("资料夹");
+        fs::create_dir_all(folder.join("sub")).unwrap();
+        fs::write(root.join("top.txt"), b"top").unwrap();
+        fs::write(folder.join("readme.md"), b"readme").unwrap();
+        fs::write(folder.join("sub").join("data.bin"), b"0123456789").unwrap();
+        let (manifest, sources) = collect_manifest(
+            &[root.join("top.txt"), folder.clone()],
+            "peer-1",
+            "Test",
+        )
+        .expect("manifest");
+        assert_eq!(sources.len(), manifest.entries.len());
+        assert_eq!(manifest.entries[0].path, "top.txt");
+        assert_eq!(manifest.entries[1].path, "资料夹");
+        assert!(manifest.entries[1].is_dir);
+        assert_eq!(manifest.entries[2].path, "资料夹/readme.md");
+        assert_eq!(manifest.entries[4].path, "资料夹/sub/data.bin");
+        assert_eq!(manifest.entries[4].size, 10);
+        let incoming = build_incoming(manifest, "127.0.0.1".to_string(), 47822, "CODE".to_string());
+        assert_eq!(incoming.entries.len(), 5);
+        assert_eq!(incoming.entries[2].display_path, "资料夹/readme.md");
+        assert_eq!(parent_display_path(&incoming.entries[4].display_path), "资料夹/sub");
+        assert!(content_url(&incoming, 4).contains("index=4"));
+        let _ = fs::remove_dir_all(&root);
+    }
+}
