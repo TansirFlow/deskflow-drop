@@ -57,6 +57,17 @@ pub struct DiskInfo {
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct PhysicalDiskInfo {
+    pub name: String,
+    pub model: String,
+    pub size_bytes: u64,
+    pub serial: String,
+    pub rotational: Option<bool>,
+    pub transport: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct GpuInfo {
     pub index: i32,
     pub uuid: String,
@@ -90,6 +101,8 @@ pub struct Metrics {
     pub hostname: Option<String>,
     pub cores: Option<u32>,
     pub cpu_percent: Option<f64>,
+    #[serde(default)]
+    pub cpu_model: Option<String>,
     pub cpu_temperature_c: Option<f64>,
     pub cpus: Vec<CpuCore>,
     pub top_processes: Vec<TopProcess>,
@@ -97,6 +110,8 @@ pub struct Metrics {
     pub uptime_seconds: Option<f64>,
     pub memory: Option<MemoryInfo>,
     pub disks: Vec<DiskInfo>,
+    #[serde(default)]
+    pub physical_disks: Vec<PhysicalDiskInfo>,
     pub gpus: Vec<GpuInfo>,
     pub processes: Vec<GpuProcess>,
     pub supported: bool,
@@ -177,11 +192,15 @@ pub fn build_monitor_script(interval_seconds: u32) -> String {
         "while :; do",
         "  printf 'DFD_BEGIN %s\\n' \"$(date +%s)\"",
         "  printf 'DFD_SYS %s|%s|%s\\n' \"$(uname -s)\" \"$(hostname)\" \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"",
+        "  printf 'DFD_CPUMODEL %s\\n' \"$(grep -m1 '^model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^ *//')\"",
         "  head -n 1 /proc/stat 2>/dev/null | sed 's/^/DFD_CPU /'",
         "  grep -E '^(MemTotal|MemAvailable|MemFree|Buffers|Cached):' /proc/meminfo 2>/dev/null | sed 's/^/DFD_MEM /'",
         "  printf 'DFD_LOAD %s\\n' \"$(cat /proc/loadavg 2>/dev/null)\"",
         "  printf 'DFD_UPTIME %s\\n' \"$(cut -d' ' -f1 /proc/uptime 2>/dev/null)\"",
         "  df -P -k -T 2>/dev/null | awk 'NR>1 { printf \"DFD_DISK %s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n\", $1, $2, $3, $4, $5, $6, $7 }'",
+        "  if command -v lsblk >/dev/null 2>&1; then",
+        "    lsblk -b -d -n -P -o NAME,MODEL,SIZE,SERIAL,TYPE,ROTA,TRAN 2>/dev/null | sed 's/^/DFD_PHYS /'",
+        "  fi",
         "  for zone in /sys/class/thermal/thermal_zone*; do",
         "    [ -r \"$zone/temp\" ] || continue",
         "    printf 'DFD_TEMP %s|%s\\n' \"$(cat \"$zone/type\" 2>/dev/null)\" \"$(cat \"$zone/temp\" 2>/dev/null)\"",
@@ -208,9 +227,10 @@ pub fn build_monitor_script(interval_seconds: u32) -> String {
     .join("\n")
 }
 
-const DETAIL_BLOCK: [&str; 17] = [
+const DETAIL_BLOCK: [&str; 18] = [
     "printf 'DFD_BEGIN %s\\n' \"$(date +%s)\"",
     "printf 'DFD_SYS %s|%s|%s\\n' \"$(uname -s)\" \"$(hostname)\" \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"",
+    "printf 'DFD_CPUMODEL %s\\n' \"$(grep -m1 '^model name' /proc/cpuinfo 2>/dev/null | cut -d: -f2- | sed 's/^ *//')\"",
     "head -n 1 /proc/stat 2>/dev/null | sed 's/^/DFD_CPU /'",
     "grep -E '^cpu[0-9]+ ' /proc/stat 2>/dev/null | sed 's/^/DFD_CPUS /'",
     "for core in /sys/devices/system/cpu/cpu[0-9]*; do",
@@ -760,6 +780,56 @@ pub fn parse_memory_details(lines: &[String]) -> MemoryDetails {
     }
 }
 
+pub fn parse_physical_disk(line: &str) -> Option<PhysicalDiskInfo> {
+    let regex = Regex::new(r#"([A-Za-z0-9_-]+)="([^"]*)""#).unwrap();
+    let mut fields: HashMap<String, String> = HashMap::new();
+    for captures in regex.captures_iter(line) {
+        let key = captures.get(1)?.as_str().to_ascii_uppercase();
+        let value = captures.get(2)?.as_str().to_string();
+        fields.insert(key, value);
+    }
+    let kind = fields.get("TYPE").map(|value| value.trim().to_ascii_lowercase()).unwrap_or_default();
+    if kind != "disk" {
+        return None;
+    }
+    let name = fields.get("NAME").map(|value| value.trim().to_string()).unwrap_or_default();
+    if name.is_empty()
+        || name.starts_with("loop")
+        || name.starts_with("ram")
+        || name.starts_with("zram")
+        || name.starts_with("sr")
+    {
+        return None;
+    }
+    let model = fields
+        .get("MODEL")
+        .map(|value| value.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|value| !value.is_empty())
+        .unwrap_or_else(|| "未知型号".to_string());
+    let size_bytes = fields
+        .get("SIZE")
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .unwrap_or(0);
+    let serial = fields.get("SERIAL").map(|value| value.trim().to_string()).unwrap_or_default();
+    let rotational = fields.get("ROTA").and_then(|value| match value.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
+    });
+    let transport = fields
+        .get("TRAN")
+        .map(|value| value.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    Some(PhysicalDiskInfo {
+        name,
+        model,
+        size_bytes,
+        serial,
+        rotational,
+        transport,
+    })
+}
+
 pub fn parse_metrics_block(lines: &[String], previous: Option<&CpuSnapshot>) -> Option<(Metrics, Option<CpuSnapshot>)> {
     let mut result = Metrics {
         timestamp: now_millis(),
@@ -767,6 +837,7 @@ pub fn parse_metrics_block(lines: &[String], previous: Option<&CpuSnapshot>) -> 
         hostname: None,
         cores: None,
         cpu_percent: None,
+        cpu_model: None,
         cpu_temperature_c: None,
         cpus: Vec::new(),
         top_processes: Vec::new(),
@@ -774,6 +845,7 @@ pub fn parse_metrics_block(lines: &[String], previous: Option<&CpuSnapshot>) -> 
         uptime_seconds: None,
         memory: None,
         disks: Vec::new(),
+        physical_disks: Vec::new(),
         gpus: Vec::new(),
         processes: Vec::new(),
         supported: true,
@@ -795,6 +867,11 @@ pub fn parse_metrics_block(lines: &[String], previous: Option<&CpuSnapshot>) -> 
             result.uname = parts.first().filter(|value| !value.is_empty()).map(|value| value.to_string());
             result.hostname = parts.get(1).filter(|value| !value.is_empty()).map(|value| value.to_string());
             result.cores = parts.get(2).and_then(|value| value.parse::<u32>().ok());
+        } else if let Some(rest) = line.strip_prefix("DFD_CPUMODEL ") {
+            let value = rest.trim();
+            if !value.is_empty() {
+                result.cpu_model = Some(value.chars().take(200).collect());
+            }
         } else if let Some(rest) = line.strip_prefix("DFD_CPU ") {
             cpu_sample = parse_stat(rest);
         } else if let Some(rest) = line.strip_prefix("DFD_CPUS ") {
@@ -867,6 +944,10 @@ pub fn parse_metrics_block(lines: &[String], previous: Option<&CpuSnapshot>) -> 
                     });
                 }
             }
+        } else if let Some(rest) = line.strip_prefix("DFD_PHYS ") {
+            if let Some(disk) = parse_physical_disk(rest) {
+                result.physical_disks.push(disk);
+            }
         } else if let Some(rest) = line.strip_prefix("DFD_TEMP ") {
             if let Some(separator) = rest.find('|') {
                 let sensor_type = rest[..separator].trim().to_ascii_lowercase();
@@ -915,6 +996,12 @@ pub fn parse_metrics_block(lines: &[String], previous: Option<&CpuSnapshot>) -> 
         }
         unique.sort_by(|a, b| a.mount.cmp(&b.mount));
         result.disks = unique;
+    }
+
+    if !result.physical_disks.is_empty() {
+        let mut seen_names: HashSet<String> = HashSet::new();
+        result.physical_disks.retain(|disk| seen_names.insert(disk.name.clone()));
+        result.physical_disks.sort_by(|a, b| a.name.cmp(&b.name));
     }
 
     if !result.processes.is_empty() {

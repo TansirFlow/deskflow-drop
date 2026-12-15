@@ -467,11 +467,21 @@ body.is-sorting-ssh-host, body.is-sorting-ssh-host * { cursor: grabbing !importa
 .disk-usage { text-align: right; font-size: 10px; color: var(--ink); font-variant-numeric: tabular-nums; }
 .disk-usage small { display: block; margin-top: 2px; color: var(--muted); font-size: 9px; }
 .disk-empty { padding: 22px; border: 1px dashed var(--line-strong); border-radius: 8px; color: var(--muted); font-size: 11px; text-align: center; }
+.disk-view-tabs { display: flex; gap: 3px; width: fit-content; margin-bottom: 10px; padding: 3px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafb; }
+.disk-view-tabs button { padding: 5px 12px; border: 0; border-radius: 6px; background: transparent; color: var(--muted); font-size: 10px; font-weight: 650; }
+.disk-view-tabs button.active { background: var(--paper); color: var(--cobalt); box-shadow: 0 1px 3px rgba(18, 39, 54, .12); }
+.physical-disk-row { grid-template-columns: minmax(0, 1fr) auto; }
+.physical-disk-row .disk-usage { min-width: 78px; font-size: 11px; font-weight: 700; }
+.physical-disk-row .disk-usage small { font-weight: 500; }
 .cpu-modal { padding: 26px; width: min(760px, calc(100vw - 40px)); }
 .cpu-load-summary { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
 .cpu-load-tile { padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: #f8fafb; }
 .cpu-load-tile span { display: block; color: var(--muted); font-size: 9.5px; }
 .cpu-load-tile strong { display: block; margin-top: 4px; font-size: 20px; letter-spacing: -.5px; font-variant-numeric: tabular-nums; }
+.cpu-model-card { display: flex; align-items: baseline; gap: 8px; margin-top: 10px; padding: 8px 11px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafb; }
+.cpu-model-card[hidden] { display: none; }
+.cpu-model-card span { flex: 0 0 auto; color: var(--muted); font-size: 9.5px; font-weight: 700; }
+.cpu-model-card strong { color: var(--ink); font-size: 11px; font-weight: 700; overflow-wrap: anywhere; }
 .cpu-core-list { display: flex; flex-direction: column; max-height: 30vh; overflow-y: auto; }
 .cpu-group-title { margin: 12px 0 8px; color: var(--muted); font-size: 10px; font-weight: 700; letter-spacing: .04em; }
 .cpu-core-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 6px; }

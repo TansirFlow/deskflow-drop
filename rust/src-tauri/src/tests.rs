@@ -3,9 +3,9 @@ use crate::config::{normalize_alert_settings, AlertSettings, Host, TempTheme, Th
 use crate::history::MetricHistory;
 use crate::ssh::HostView;
 use crate::ssh_metrics::{
-    build_monitor_script, parse_gpu, parse_jump_spec, parse_memory_details, parse_metrics_block,
-    parse_stat, validate_forward_input, validate_host_input, DiskInfo, GpuInfo, MemoryInfo,
-    Metrics,
+    build_detail_monitor_script, build_monitor_script, parse_gpu, parse_jump_spec,
+    parse_memory_details, parse_metrics_block, parse_physical_disk, parse_stat,
+    validate_forward_input, validate_host_input, DiskInfo, GpuInfo, MemoryInfo, Metrics,
 };
 use crate::utils::safe_filename;
 use serde_json::json;
@@ -301,4 +301,40 @@ fn temp_theme_normalizes_invalid_values() {
     assert_eq!(normalized.danger_at, 80);
     assert_eq!(normalized.warn, "#f2994a");
     assert_eq!(normalized.normal, "#abcdef");
+}
+
+
+#[test]
+fn parses_cpu_model_and_physical_disks() {
+    assert!(build_monitor_script(5).contains("DFD_CPUMODEL"));
+    assert!(build_monitor_script(5).contains("lsblk -b -d -n -P"));
+    assert!(build_detail_monitor_script(5).contains("DFD_CPUMODEL"));
+    let block: Vec<String> = [
+        "DFD_BEGIN 1700000000",
+        "DFD_SYS Linux|rtx3090x2|104",
+        "DFD_CPUMODEL Intel(R) Xeon(R) Gold 6230R CPU @ 2.10GHz",
+        "DFD_CPU cpu 100 0 0 900 0 0 0 0",
+        "DFD_PHYS NAME=\"loop0\" MODEL=\"\" SIZE=\"66883584\" SERIAL=\"\" TYPE=\"loop\" ROTA=\"0\" TRAN=\"\"",
+        "DFD_PHYS NAME=\"sda\" MODEL=\"INTEL SSDSC2KB48\" SIZE=\"480103981056\" SERIAL=\"\" TYPE=\"disk\" ROTA=\"0\" TRAN=\"sata\"",
+        "DFD_PHYS NAME=\"sdb\" MODEL=\"ST4000NM0035\" SIZE=\"4000787030016\" SERIAL=\"ZA123456\" TYPE=\"disk\" ROTA=\"1\" TRAN=\"sata\"",
+        "DFD_PHYS NAME=\"nvme0n1\" MODEL=\"Samsung SSD 990 PRO 2TB\" SIZE=\"2000398934016\" SERIAL=\"S7\" TYPE=\"disk\" ROTA=\"0\" TRAN=\"nvme\"",
+        "DFD_END",
+    ]
+    .iter()
+    .map(|line| line.to_string())
+    .collect();
+    let (metrics, _) = parse_metrics_block(&block, None).expect("metrics");
+    assert_eq!(metrics.cpu_model.as_deref(), Some("Intel(R) Xeon(R) Gold 6230R CPU @ 2.10GHz"));
+    assert_eq!(metrics.physical_disks.len(), 3);
+    assert_eq!(metrics.physical_disks[0].name, "nvme0n1");
+    assert_eq!(metrics.physical_disks[0].model, "Samsung SSD 990 PRO 2TB");
+    assert_eq!(metrics.physical_disks[0].rotational, Some(false));
+    assert_eq!(metrics.physical_disks[0].transport, "nvme");
+    assert_eq!(metrics.physical_disks[1].name, "sda");
+    assert_eq!(metrics.physical_disks[1].size_bytes, 480103981056);
+    assert_eq!(metrics.physical_disks[2].serial, "ZA123456");
+    assert_eq!(metrics.physical_disks[2].rotational, Some(true));
+    let missing_model = parse_physical_disk("NAME=\"sdc\" MODEL=\"\" SIZE=\"100\" SERIAL=\"\" TYPE=\"disk\" ROTA=\"1\" TRAN=\"usb\"").unwrap();
+    assert_eq!(missing_model.model, "未知型号");
+    assert!(parse_physical_disk("NAME=\"loop0\" MODEL=\"\" SIZE=\"1\" TYPE=\"loop\" ROTA=\"0\" TRAN=\"\"").is_none());
 }

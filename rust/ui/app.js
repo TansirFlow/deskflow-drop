@@ -106,12 +106,15 @@ const els = {
   diskDialog: $('#diskDialog'),
   diskMeta: $('#diskMeta'),
   diskList: $('#diskList'),
+  diskViewButtons: document.querySelectorAll('[data-disk-view]'),
   memoryDialog: $('#memoryDialog'),
   memoryDialogMeta: $('#memoryDialogMeta'),
   memoryDimmList: $('#memoryDimmList'),
   memoryControllerList: $('#memoryControllerList'),
   cpuDialog: $('#cpuDialog'),
   cpuLoadSummary: $('#cpuLoadSummary'),
+  cpuModelCard: $('#cpuModelCard'),
+  cpuModelName: $('#cpuModelName'),
   cpuDialogMeta: $('#cpuDialogMeta'),
   cpuCoreList: $('#cpuCoreList'),
   cpuProcList: $('#cpuProcList'),
@@ -233,6 +236,7 @@ let sshHostKeySelectedId = '';
 let lastUpdateStatus = '';
 let lastUpdateSignature = '';
 let lastSyncedProxy = null;
+let diskViewMode = 'mounts';
 let manualUpdateCheck = false;
 let initialStateLoaded = false;
 let notesSaveTimer = null;
@@ -1033,7 +1037,9 @@ function updateMetricCards(metrics) {
   updateRing(els.sshCpuRing, Number.isFinite(cpu) ? cpu : null, {
     size: 108,
     label: 'CPU',
-    title: Number.isFinite(cpu) ? `CPU 使用率 ${cpu.toFixed(0)}%` : ''
+    title: Number.isFinite(cpu)
+      ? `CPU 使用率 ${cpu.toFixed(0)}%${metrics?.cpuModel ? `\n${metrics.cpuModel}` : ''}`
+      : ''
   });
   const cpuTemp = metrics?.cpuTemperatureC;
   els.sshCpuTemp.hidden = !Number.isFinite(cpuTemp);
@@ -1131,6 +1137,11 @@ function renderCpuDetails(detailMetrics) {
   }
   const cpus = metrics?.cpus || [];
   const tempText = Number.isFinite(metrics?.cpuTemperatureC) ? `${metrics.cpuTemperatureC}°C` : '—';
+  const cpuModel = String(metrics?.cpuModel || '').trim();
+  if (els.cpuModelCard) {
+    els.cpuModelCard.hidden = !cpuModel;
+    if (cpuModel) els.cpuModelName.textContent = cpuModel;
+  }
   els.cpuDialogMeta.textContent = metrics
     ? `${host?.name || ''} · ${metrics.cores || cpus.length || '—'} 个逻辑核心 · 温度 ${tempText}`
     : '请先连接主机';
@@ -1663,10 +1674,55 @@ function openDiskDialog() {
 function renderDiskDetails() {
   const host = selectedSshHost();
   const disks = host?.metrics?.disks || [];
+  const physicalDisks = host?.metrics?.physicalDisks || [];
+  const mode = diskViewMode === 'physical' ? 'physical' : 'mounts';
+  for (const button of els.diskViewButtons || []) {
+    const active = button.dataset.diskView === mode;
+    button.classList.toggle('active', active);
+    button.setAttribute('aria-selected', String(active));
+  }
   els.diskMeta.textContent = host
-    ? disks.length ? `${host.name} · ${disks.length} 块硬盘` : `${host.name} · 没有检测到硬盘信息`
+    ? mode === 'physical'
+      ? physicalDisks.length ? `${host.name} · ${physicalDisks.length} 块物理硬盘` : `${host.name} · 没有检测到物理硬盘信息`
+      : disks.length ? `${host.name} · ${disks.length} 个挂载点` : `${host.name} · 没有检测到硬盘信息`
     : '';
   els.diskList.replaceChildren();
+  if (mode === 'physical') {
+    if (!physicalDisks.length) {
+      const empty = document.createElement('div');
+      empty.className = 'disk-empty';
+      empty.textContent = host ? '没有检测到物理硬盘信息（或主机未连接）' : '请先选择主机';
+      els.diskList.append(empty);
+      return;
+    }
+    for (const disk of physicalDisks) {
+      const row = document.createElement('div');
+      row.className = 'disk-row physical-disk-row';
+      const pathCell = document.createElement('div');
+      pathCell.className = 'disk-path';
+      const model = document.createElement('strong');
+      model.textContent = disk.model || '未知型号';
+      model.title = model.textContent;
+      const meta = document.createElement('span');
+      const parts = [`/dev/${disk.name || '—'}`];
+      if (disk.transport) parts.push(String(disk.transport).toUpperCase());
+      if (disk.rotational === true) parts.push('HDD');
+      else if (disk.rotational === false) parts.push('SSD');
+      if (disk.serial) parts.push(`SN ${disk.serial}`);
+      meta.textContent = parts.join(' · ');
+      meta.title = meta.textContent;
+      pathCell.append(model, meta);
+      const usage = document.createElement('div');
+      usage.className = 'disk-usage';
+      usage.textContent = formatBytes(disk.sizeBytes || 0);
+      const detail = document.createElement('small');
+      detail.textContent = '总容量';
+      usage.append(detail);
+      row.append(pathCell, usage);
+      els.diskList.append(row);
+    }
+    return;
+  }
   if (!disks.length) {
     const empty = document.createElement('div');
     empty.className = 'disk-empty';
@@ -2568,6 +2624,14 @@ function bindEvents() {
       toast(error.message, 'error');
     }
   });
+  for (const button of els.diskViewButtons || []) {
+    button.addEventListener('click', () => {
+      const view = button.dataset.diskView === 'physical' ? 'physical' : 'mounts';
+      if (diskViewMode === view) return;
+      diskViewMode = view;
+      renderDiskDetails();
+    });
+  }
   els.sshDiskCard.addEventListener('click', openDiskDialog);
   els.sshDiskCard.addEventListener('keydown', (event) => {
     if (event.key === 'Enter' || event.key === ' ') {

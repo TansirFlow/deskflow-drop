@@ -568,6 +568,10 @@
       </div>
       <button class="modal-close" type="button" data-close="diskDialog" aria-label="关闭">×</button>
     </div>
+    <div class="disk-view-tabs" id="diskViewTabs" role="tablist" aria-label="硬盘视图">
+      <button type="button" data-disk-view="mounts" class="active" role="tab" aria-selected="true">挂载视图</button>
+      <button type="button" data-disk-view="physical" role="tab" aria-selected="false">物理硬盘</button>
+    </div>
     <p class="gpu-process-meta" id="diskMeta"></p>
     <div class="disk-list" id="diskList"></div>
     <div class="modal-actions">
@@ -584,6 +588,7 @@
       <button class="modal-close" type="button" data-close="cpuDialog" aria-label="关闭">×</button>
     </div>
     <div class="cpu-load-summary" id="cpuLoadSummary"></div>
+    <div class="cpu-model-card" id="cpuModelCard" hidden><span>CPU 型号</span><strong id="cpuModelName">—</strong></div>
     <p class="gpu-process-meta" id="cpuDialogMeta"></p>
     <div class="cpu-core-list" id="cpuCoreList"></div>
     <div class="cpu-group-title">进程占用（按 CPU 降序）</div>
