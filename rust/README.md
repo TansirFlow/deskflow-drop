@@ -7,7 +7,8 @@ Tauri 2 + Rust 实现，前端复用 Electron 版的 HTML/CSS/JS，`ui/bridge.js
 - `src-tauri/`：Rust 后端
   - `config.rs`：配置存储、Alert/TempTheme 规范化
   - `ssh_client.rs` / `ssh_metrics.rs` / `ssh.rs`：内嵌 SSH（russh，不依赖系统 `ssh` 命令）、主机/转发、指标采集解析、内存/CPU 详情、known_hosts
-  - `network.rs`：UDP 发现、配对、HTTP 接收、发送队列、进度与 SHA-256 校验
+  - `network.rs`：UDP 发现、配对、HTTP 接收、发送队列、进度与 SHA-256 校验，以及文件剪贴板清单/按需流式接口
+  - `clipboard.rs` / `clipboard_mac.rs` / `clipboard_win.rs` / `webdav.rs`：跨电脑文件复制粘贴（复制只同步清单，粘贴时按需流式传输；Windows 使用 OLE 虚拟文件剪贴板，macOS 使用隐藏 WebDAV 挂载 + Finder 文件 URL）
   - `history.rs` / `alerts.rs` / `notifier.rs`：7 天分钟级历史、阈值告警、系统通知/Webhook/SMTP
   - `web_monitor.rs`：局域网只读 Web 面板（静态资源内嵌）
   - `updater.rs`：GitHub Release 检查、代理、下载与校验（只识别 `rust-v*` 标签）
@@ -32,10 +33,10 @@ npm run build        # tauri build：生成 .app 与 DMG
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-产物示例（0.1.4，macOS arm64）：
+产物示例（0.2.0，macOS arm64）：
 
 - `src-tauri/target/release/bundle/macos/DeskFlow Drop.app`（约 22 MB）
-- `src-tauri/target/release/bundle/dmg/DeskFlow Drop_0.1.4_aarch64.dmg`（约 3 MB）
+- `src-tauri/target/release/bundle/dmg/DeskFlow Drop_0.2.0_aarch64.dmg`（约 3 MB）
 
 ## 已迁移
 
@@ -43,6 +44,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - SSH 主机增删改/排序/导入导出、私钥选择、测试连接、自动连接
 - SSH 监控（汇总 CPU/内存/磁盘/温度/GPU/功率/GPU 进程）、CPU 详情与按需详情流、内存条详情、转发规则 CRUD/启停/快速转发（端口自动 +1 探测）
 - 设备发现、配对（双向）、文件收发、队列/取消/进度、中文文件名、SHA-256 校验、接收目录选择与打开
+- 跨电脑文件复制粘贴（Windows / macOS 双端均可作为源和接收端）：复制文件/文件夹只发送清单，另一台电脑粘贴时再按需流式拉取内容；支持多文件、嵌套目录与中文文件名
 - 历史记录（分钟聚合、7 天、JSON 持久化）、告警引擎与系统通知/Webhook/SMTP
 - 局域网 Web 只读面板（与 Electron 版同一套页面）
 - 更新检查/下载/校验/代理、托盘（显示/退出）、关闭与最小化到托盘、单实例、Dock 显隐
