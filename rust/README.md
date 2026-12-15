@@ -1,0 +1,60 @@
+# DeskFlow Drop · Tauri
+
+Tauri 2 + Rust 实现，前端复用 Electron 版的 HTML/CSS/JS，`ui/bridge.js` 把原来的 `window.deskflow` API 映射到 Tauri 命令与事件。
+
+## 结构
+
+- `src-tauri/`：Rust 后端
+  - `config.rs`：配置存储、Alert/TempTheme 规范化
+  - `ssh_metrics.rs` / `ssh.rs`：SSH 主机/转发、指标采集解析、内存/CPU 详情、known_hosts
+  - `network.rs`：UDP 发现、配对、HTTP 接收、发送队列、进度与 SHA-256 校验
+  - `history.rs` / `alerts.rs` / `notifier.rs`：7 天分钟级历史、阈值告警、系统通知/Webhook/SMTP
+  - `web_monitor.rs`：局域网只读 Web 面板（静态资源内嵌）
+  - `updater.rs`：GitHub Release 检查、代理、下载与校验（只识别 `rust-v*` 标签）
+  - `main.rs`：窗口、托盘、单实例、命令注册
+- `ui/`：Web 前端（来自 `electron/renderer`，加 `bridge.js` 与 Tauri 拖入事件）
+- `web/`：Web 面板静态资源（编译时嵌入 `web_monitor.rs`）
+- `src-tauri/icons/`：打包图标与托盘图标
+
+## 运行与打包
+
+需要 Rust stable 与 Node（仅用于 Tauri CLI）。本机（迁移开发机）工具链位于仓库 `.runtime/toolchain`：
+
+```bash
+export RUSTUP_HOME="$PWD/../../.runtime/toolchain/rustup"
+export CARGO_HOME="$PWD/../../.runtime/toolchain/cargo"
+export PATH="$CARGO_HOME/bin:$PATH"
+cd ../..
+cd rust
+npm install
+npm run dev          # tauri dev
+npm run build        # tauri build：生成 .app 与 DMG
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+产物示例（0.1.0，macOS arm64）：
+
+- `src-tauri/target/release/bundle/macos/DeskFlow Drop.app`（约 22 MB）
+- `src-tauri/target/release/bundle/dmg/DeskFlow Drop_0.1.0_aarch64.dmg`（约 3 MB）
+
+## 已迁移
+
+- 配置存储、记事本、温度配色、每行显卡数量、告警设置与测试通知
+- SSH 主机增删改/排序/导入导出、私钥选择、测试连接、自动连接
+- SSH 监控（汇总 CPU/内存/磁盘/温度/GPU/功率/GPU 进程）、CPU 详情与按需详情流、内存条详情、转发规则 CRUD/启停/快速转发（端口自动 +1 探测）
+- 设备发现、配对（双向）、文件收发、队列/取消/进度、中文文件名、SHA-256 校验、接收目录选择与打开
+- 历史记录（分钟聚合、7 天、JSON 持久化）、告警引擎与系统通知/Webhook/SMTP
+- 局域网 Web 只读面板（与 Electron 版同一套页面）
+- 更新检查/下载/校验/代理、托盘（显示/退出）、关闭与最小化到托盘、单实例、Dock 显隐
+
+- 更新器默认「跟随系统」：macOS/Windows 读取系统代理设置，同时支持 `HTTPS_PROXY`/`HTTP_PROXY` 环境变量；可选手动 `http://` 或 `socks5://` 代理
+
+## 发布
+
+推送 `rust-v*` 标签（例如 `rust-v0.1.0`）会触发 `.github/workflows/release-tauri.yml`：checks（Linux 单测 + 版本校验）→ macOS arm64 DMG → Windows x64/arm64 NSIS → 发布 Release 并生成 `SHA256SUMS-<version>.txt`。`workflow_dispatch` 只构建不发布。
+
+更新器只识别 `rust-v*` 标签的 Release，因此 `v1.12.0` 这类 Electron 发布不会被 Tauri 版误装。
+
+## 已知差异 / 待办
+
+- 拖出文件到访达/资源管理器：Tauri/WebView 没有 Electron `startDrag` 的等价能力，目前拖出时改为在访达/资源管理器中定位文件（`folder_reveal`）；输入拖拽已通过 Tauri drag-drop 事件实现

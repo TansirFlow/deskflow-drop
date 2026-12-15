@@ -19,12 +19,16 @@ env:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: electron
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
+          cache-dependency-path: electron/package-lock.json
       - run: npm ci
       - name: Verify package version matches tag
         if: startsWith(github.ref, 'refs/tags/v')
@@ -43,24 +47,31 @@ jobs:
   mac:
     needs: checks
     runs-on: macos-15
+    defaults:
+      run:
+        working-directory: electron
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
+          cache-dependency-path: electron/package-lock.json
       - run: npm ci
       - run: npm run dist:mac:manual
       - uses: actions/upload-artifact@v4
         with:
           name: mac-dmg
-          path: release/DeskFlow-Drop-*-arm64.dmg
+          path: electron/release/DeskFlow-Drop-*-arm64.dmg
           if-no-files-found: error
           retention-days: 3
 
   windows:
     needs: checks
     runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: electron
     strategy:
       fail-fast: false
       matrix:
@@ -71,12 +82,13 @@ jobs:
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: npm
+          cache-dependency-path: electron/package-lock.json
       - run: npm ci
       - run: npm run dist:win:${{ matrix.arch }}
       - uses: actions/upload-artifact@v4
         with:
           name: win-${{ matrix.arch }}
-          path: release/${{ matrix.arch }}/*.exe
+          path: electron/release/${{ matrix.arch }}/*.exe
           if-no-files-found: error
           retention-days: 3
 

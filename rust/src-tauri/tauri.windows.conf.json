@@ -1,0 +1,18 @@
+{
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "DeskFlow Drop",
+        "width": 1120,
+        "height": 820,
+        "minWidth": 840,
+        "minHeight": 660,
+        "decorations": false
+      }
+    ]
+  },
+  "bundle": {
+    "targets": ["nsis"]
+  }
+}
