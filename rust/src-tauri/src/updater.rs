@@ -43,6 +43,15 @@ pub struct UpdateState {
 struct Asset {
     name: String,
     size: u64,
+    sha256: String,
+}
+
+#[derive(Clone)]
+struct ReleaseInfo {
+    tag: String,
+    version: String,
+    release_url: String,
+    assets: Vec<Asset>,
 }
 
 #[derive(Clone)]
@@ -139,6 +148,85 @@ pub fn parse_checksums(text: &str) -> std::collections::HashMap<String, String> 
         map.insert(name.trim().trim_start_matches('*').to_string(), hash.to_ascii_lowercase());
     }
     map
+}
+
+fn html_unescape(value: &str) -> String {
+    value
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+}
+
+fn parse_atom_release_tag(feed: &str) -> Option<String> {
+    let entry_regex = Regex::new(r"(?s)<entry>(.*?)</entry>").unwrap();
+    let link_regex = Regex::new(r#"https://github\.com/[^"\s]+/releases/tag/([^"\s<]+)"#).unwrap();
+    let mut best: Option<(String, [u32; 3])> = None;
+    for entry in entry_regex.captures_iter(feed) {
+        let body = entry.get(1).map(|value| value.as_str()).unwrap_or("");
+        let Some(captures) = link_regex.captures(body) else {
+            continue;
+        };
+        let tag = html_unescape(captures.get(1).map(|value| value.as_str()).unwrap_or("").trim());
+        if !tag.starts_with("rust-v") {
+            continue;
+        }
+        let Some(version) = parse_version(tag.trim_start_matches("rust-v")) else {
+            continue;
+        };
+        if best.as_ref().map(|(_, best_version)| version > *best_version).unwrap_or(true) {
+            best = Some((tag, version));
+        }
+    }
+    best.map(|(tag, _)| tag)
+}
+
+fn parse_size_parts(value: &str, unit: &str) -> Option<u64> {
+    let number: f64 = value.parse().ok()?;
+    let factor = match unit {
+        "Bytes" => 1.0,
+        "KB" => 1024.0,
+        "MB" => 1024.0 * 1024.0,
+        "GB" => 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    Some((number * factor).round() as u64)
+}
+
+fn parse_expanded_assets(html: &str) -> Vec<Asset> {
+    let anchor_regex = Regex::new(
+        r#"href="[^"]*/releases/download/[^"/]+/([^"]+)"[^>]*>\s*<span class="text-bold">([^<]+)</span>"#,
+    )
+    .unwrap();
+    let digest_regex = Regex::new(r"sha256:([0-9a-fA-F]{64})").unwrap();
+    let size_regex = Regex::new(r">\s*([0-9]+(?:\.[0-9]+)?)\s*(Bytes|KB|MB|GB)\s*<").unwrap();
+    let mut assets = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for block in html.split("<li ").skip(1) {
+        if !block.contains("/releases/download/") {
+            continue;
+        }
+        let Some(captures) = anchor_regex.captures(block) else {
+            continue;
+        };
+        let name = html_unescape(captures.get(2).map(|value| value.as_str()).unwrap_or(""))
+            .trim()
+            .to_string();
+        if name.is_empty() || !seen.insert(name.clone()) {
+            continue;
+        }
+        let sha256 = digest_regex
+            .captures(block)
+            .map(|captures| captures[1].to_ascii_lowercase())
+            .unwrap_or_default();
+        let size = size_regex
+            .captures(block)
+            .and_then(|captures| parse_size_parts(captures.get(1)?.as_str(), captures.get(2)?.as_str()))
+            .unwrap_or(0);
+        assets.push(Asset { name, size, sha256 });
+    }
+    assets
 }
 
 pub fn normalize_proxy(value: &str) -> Result<String, String> {
@@ -284,43 +372,22 @@ impl UpdaterService {
         self.snapshot()
     }
 
-    async fn run_check(self: &Arc<Self>) -> Result<(), String> {
-        self.patch(|state| {
-            state.status = "checking".to_string();
-            state.error.clear();
-            state.progress = 0;
-            state.checked_at = now_millis();
-        });
+    async fn fetch_api_release(&self) -> Result<Option<ReleaseInfo>, String> {
         let raw = self
             .request_text(&format!("https://api.github.com/repos/{}/releases?per_page=30", self.repo))
             .await?;
         let releases: Vec<Value> = serde_json::from_str(&raw).map_err(|_| "更新信息格式不正确".to_string())?;
-        let release = releases
-            .into_iter()
-            .find(|release| {
-                let tag = release.get("tag_name").and_then(|value| value.as_str()).unwrap_or("");
-                let draft = release.get("draft").and_then(|value| value.as_bool()).unwrap_or(false);
-                let prerelease = release.get("prerelease").and_then(|value| value.as_bool()).unwrap_or(false);
-                tag.starts_with("rust-v") && !draft && !prerelease
-            });
+        let release = releases.into_iter().find(|release| {
+            let tag = release.get("tag_name").and_then(|value| value.as_str()).unwrap_or("");
+            let draft = release.get("draft").and_then(|value| value.as_bool()).unwrap_or(false);
+            let prerelease = release.get("prerelease").and_then(|value| value.as_bool()).unwrap_or(false);
+            tag.starts_with("rust-v") && !draft && !prerelease
+        });
         let Some(release) = release else {
-            self.patch(|state| {
-                state.status = "up-to-date".to_string();
-                state.version = state.current_version.clone();
-                state.checked_at = now_millis();
-            });
-            return Ok(());
+            return Ok(None);
         };
         let tag = release.get("tag_name").and_then(|value| value.as_str()).unwrap_or("").to_string();
         let version = tag.trim_start_matches("rust-v").to_string();
-        if version.is_empty() || !is_newer(&version, &self.current_version) {
-            self.patch(|state| {
-                state.status = "up-to-date".to_string();
-                state.version = if version.is_empty() { state.current_version.clone() } else { version.clone() };
-                state.checked_at = now_millis();
-            });
-            return Ok(());
-        }
         let release_url = release.get("html_url").and_then(|value| value.as_str()).unwrap_or("").to_string();
         let assets: Vec<Asset> = release
             .get("assets")
@@ -331,11 +398,77 @@ impl UpdaterService {
                     .filter_map(|item| {
                         let name = item.get("name").and_then(|value| value.as_str())?.to_string();
                         let size = item.get("size").and_then(|value| value.as_u64()).unwrap_or(0);
-                        Some(Asset { name, size })
+                        Some(Asset { name, size, sha256: String::new() })
                     })
                     .collect()
             })
             .unwrap_or_default();
+        Ok(Some(ReleaseInfo { tag, version, release_url, assets }))
+    }
+
+    async fn fetch_feed_release(&self) -> Result<ReleaseInfo, String> {
+        let feed = self
+            .request_text(&format!("https://github.com/{}/releases.atom", self.repo))
+            .await
+            .map_err(|error| format!("读取发布订阅失败：{error}"))?;
+        let Some(tag) = parse_atom_release_tag(&feed) else {
+            return Err("未找到 Tauri 版本发布记录".to_string());
+        };
+        let html = self
+            .request_text(&format!(
+                "https://github.com/{}/releases/expanded_assets/{}",
+                self.repo,
+                urlencoding::encode(&tag)
+            ))
+            .await
+            .map_err(|error| format!("读取发布资产失败：{error}"))?;
+        let assets = parse_expanded_assets(&html);
+        if assets.is_empty() {
+            return Err("发布中没有可用的安装包".to_string());
+        }
+        Ok(ReleaseInfo {
+            version: tag.trim_start_matches("rust-v").to_string(),
+            release_url: format!("https://github.com/{}/releases/tag/{}", self.repo, urlencoding::encode(&tag)),
+            tag,
+            assets,
+        })
+    }
+
+    async fn run_check(self: &Arc<Self>) -> Result<(), String> {
+        self.patch(|state| {
+            state.status = "checking".to_string();
+            state.error.clear();
+            state.progress = 0;
+            state.checked_at = now_millis();
+        });
+        let release = match self.fetch_api_release().await {
+            Ok(release) => release,
+            Err(api_error) => match self.fetch_feed_release().await {
+                Ok(release) => Some(release),
+                Err(feed_error) => {
+                    return Err(format!(
+                        "GitHub 接口请求失败（{api_error}），备用发布页也失败（{feed_error}）"
+                    ));
+                }
+            },
+        };
+        let Some(release) = release else {
+            self.patch(|state| {
+                state.status = "up-to-date".to_string();
+                state.version = state.current_version.clone();
+                state.checked_at = now_millis();
+            });
+            return Ok(());
+        };
+        let ReleaseInfo { tag, version, release_url, assets } = release;
+        if version.is_empty() || !is_newer(&version, &self.current_version) {
+            self.patch(|state| {
+                state.status = "up-to-date".to_string();
+                state.version = if version.is_empty() { state.current_version.clone() } else { version.clone() };
+                state.checked_at = now_millis();
+            });
+            return Ok(());
+        }
         let Some(asset) = pick_asset(std::env::consts::OS, std::env::consts::ARCH, &assets).cloned() else {
             self.patch(|state| {
                 state.status = "error".to_string();
@@ -404,13 +537,16 @@ impl UpdaterService {
                     .unwrap_or_default();
             }
         }
+        if expected.is_empty() && !asset.sha256.is_empty() {
+            expected = asset.sha256.clone();
+        }
         let mut cached = false;
         if let Ok(metadata) = tokio::fs::metadata(&dest).await {
             if metadata.is_file() && metadata.len() > 0 {
                 if !expected.is_empty() {
                     cached = hash_file(&dest).await.map(|hash| hash == expected).unwrap_or(false);
                 } else {
-                    cached = if asset.size > 0 { metadata.len() == asset.size } else { true };
+                    cached = asset.size > 0 && metadata.len() == asset.size;
                 }
             }
         }
@@ -634,16 +770,76 @@ mod tests {
     #[test]
     fn asset_selection_matches_platform_and_arch() {
         let assets = vec![
-            Asset { name: "DeskFlow Drop_0.1.0_aarch64.dmg".to_string(), size: 1 },
-            Asset { name: "DeskFlow Drop_0.1.0_x64.dmg".to_string(), size: 1 },
-            Asset { name: "DeskFlow Drop_0.1.0_arm64-setup.exe".to_string(), size: 1 },
-            Asset { name: "DeskFlow Drop_0.1.0_x64-setup.exe".to_string(), size: 1 },
+            Asset { name: "DeskFlow Drop_0.1.0_aarch64.dmg".to_string(), size: 1, sha256: String::new() },
+            Asset { name: "DeskFlow Drop_0.1.0_x64.dmg".to_string(), size: 1, sha256: String::new() },
+            Asset { name: "DeskFlow Drop_0.1.0_arm64-setup.exe".to_string(), size: 1, sha256: String::new() },
+            Asset { name: "DeskFlow Drop_0.1.0_x64-setup.exe".to_string(), size: 1, sha256: String::new() },
         ];
         assert_eq!(pick_asset("macos", "aarch64", &assets).unwrap().name, "DeskFlow Drop_0.1.0_aarch64.dmg");
         assert_eq!(pick_asset("macos", "x86_64", &assets).unwrap().name, "DeskFlow Drop_0.1.0_x64.dmg");
         assert_eq!(pick_asset("windows", "aarch64", &assets).unwrap().name, "DeskFlow Drop_0.1.0_arm64-setup.exe");
         assert_eq!(pick_asset("windows", "x86_64", &assets).unwrap().name, "DeskFlow Drop_0.1.0_x64-setup.exe");
         assert!(pick_asset("linux", "x86_64", &assets).is_none());
+    }
+
+    #[test]
+    fn parses_feed_and_expanded_assets_fallback() {
+        let feed = r#"<?xml version="1.0"?><feed><entry>
+            <id>tag:github.com,2008:Repository/1/rust-v0.1.3</id>
+            <link rel="alternate" type="text/html" href="https://github.com/TansirFlow/deskflow-drop/releases/tag/rust-v0.1.3"/>
+            <title>DeskFlow Drop (Tauri) 0.1.3</title></entry>
+            <entry><link rel="alternate" href="https://github.com/TansirFlow/deskflow-drop/releases/tag/rust-v0.1.2"/></entry>
+            <entry><link rel="alternate" href="https://github.com/TansirFlow/deskflow-drop/releases/tag/v1.12.0"/></entry></feed>"#;
+        assert_eq!(parse_atom_release_tag(feed).as_deref(), Some("rust-v0.1.3"));
+        assert_eq!(parse_atom_release_tag("<feed><entry><link href=\"https://github.com/a/b/releases/tag/v1.0.0\"/></entry></feed>"), None);
+
+        let html = r#"<ul><li data-view-component="true" class="Box-row">
+            <a href="/TansirFlow/deskflow-drop/releases/download/rust-v0.1.3/DeskFlow.Drop_0.1.3_aarch64.dmg" rel="nofollow" class="wb-break-all">
+              <span class="text-bold">DeskFlow.Drop_0.1.3_aarch64.dmg</span>
+            </a>
+            <span class="Truncate-text">sha256:894eaa386a146fc92fceeee966147787c3f6e1afee8892f8f030b686054600a5</span>
+            <span class="color-fg-muted text-right">3.49 MB</span></li>
+            <li><a href="/TansirFlow/deskflow-drop/archive/refs/tags/rust-v0.1.3.zip"><span class="text-bold">Source code</span></a></li></ul>"#;
+        let assets = parse_expanded_assets(html);
+        assert_eq!(assets.len(), 1);
+        assert_eq!(assets[0].name, "DeskFlow.Drop_0.1.3_aarch64.dmg");
+        assert_eq!(assets[0].sha256, "894eaa386a146fc92fceeee966147787c3f6e1afee8892f8f030b686054600a5");
+        assert!(assets[0].size > 3_000_000);
+    }
+
+    #[tokio::test]
+    #[ignore]
+    async fn live_feed_fallback_lists_assets() {
+        let client = reqwest::Client::builder()
+            .user_agent("DeskFlow-Drop-Updater")
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
+        let feed = client
+            .get("https://github.com/TansirFlow/deskflow-drop/releases.atom")
+            .send()
+            .await
+            .expect("fetch feed");
+        assert!(feed.status().is_success(), "feed status {}", feed.status());
+        let feed_text = feed.text().await.unwrap();
+        let tag = parse_atom_release_tag(&feed_text).expect("rust release tag");
+        let html = client
+            .get(format!(
+                "https://github.com/TansirFlow/deskflow-drop/releases/expanded_assets/{}",
+                urlencoding::encode(&tag)
+            ))
+            .send()
+            .await
+            .expect("fetch assets")
+            .text()
+            .await
+            .unwrap();
+        let assets = parse_expanded_assets(&html);
+        assert!(
+            assets.iter().any(|asset| asset.name.ends_with(".dmg") && asset.sha256.len() == 64),
+            "tag={tag} assets={:?}",
+            assets.iter().map(|asset| (&asset.name, asset.size, asset.sha256.len())).collect::<Vec<_>>()
+        );
     }
 
     #[tokio::test]
