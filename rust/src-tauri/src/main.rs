@@ -9,6 +9,7 @@ mod clipboard_mac;
 #[cfg(target_os = "windows")]
 mod clipboard_win;
 mod config;
+mod drop_popup;
 mod history;
 mod network;
 mod notifier;
@@ -37,6 +38,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
+use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 use updater::{normalize_proxy, UpdaterService};
 use web_monitor::{WebContext, WebMonitorService};
@@ -297,6 +299,20 @@ fn connection_disconnect(state: State<AppState>) {
 #[tauri::command]
 async fn files_send(state: State<'_, AppState>, paths: Vec<String>) -> Result<usize, String> {
     state.network.send_files(paths).await
+}
+
+#[tauri::command]
+fn drop_popup_state(state: State<AppState>) -> Value {
+    match state.network.connected_peer() {
+        Some(peer) => json!({ "connected": true, "peerName": peer.name }),
+        None => json!({ "connected": false, "peerName": "" }),
+    }
+}
+
+#[tauri::command]
+fn drop_popup_open_main(state: State<AppState>) {
+    drop_popup::close_popup(&state.app);
+    show_main_window(&state.app);
 }
 
 #[tauri::command]
@@ -654,6 +670,15 @@ fn main() {
                 updater.start();
             }
             let _ = setup_tray(app);
+            let notification_app = app.handle().clone();
+            if let Err(error) = app.handle().notification().on_action(move |action| {
+                if matches!(action.action_id(), "tap" | "default") {
+                    show_main_window(&notification_app);
+                }
+            }) {
+                eprintln!("注册通知点击处理失败：{error}");
+            }
+            drop_popup::start(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 attach_window_handlers(window, app.handle().clone());
             }
@@ -723,6 +748,8 @@ fn main() {
             connection_connect,
             connection_disconnect,
             files_send,
+            drop_popup_state,
+            drop_popup_open_main,
             transfer_cancel,
             folder_reveal,
             temp_theme_save,
@@ -747,6 +774,7 @@ fn main() {
             }
         }
         tauri::RunEvent::Exit => {
+            drop_popup::close_popup(app_handle);
             if let Some(state) = app_handle.try_state::<AppState>() {
                 state.network.stop();
                 state.ssh.stop_all();

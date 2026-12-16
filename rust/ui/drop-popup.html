@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DeskFlow Drop</title>
+  <style>
+    :root { color-scheme: light; --ink: #1c3a46; --muted: #6b8490; --line: #9bb2c0; --cobalt: #2e7cf6; --green: #21a179; --red: #e05a54; }
+    * { box-sizing: border-box; }
+    html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; background: transparent; }
+    body { padding: 6px; font-family: "Avenir Next", "PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif; color: var(--ink); user-select: none; -webkit-user-select: none; }
+    .drop-card { width: 100%; height: 100%; display: flex; align-items: center; gap: 12px; padding: 13px 15px; border: 1.5px dashed var(--line); border-radius: 14px; background: rgba(255, 255, 255, .97); box-shadow: 0 10px 28px rgba(18, 39, 54, .22); cursor: pointer; transition: border-color .14s ease, background .14s ease, transform .14s ease; }
+    .drop-card.is-hover { border-color: var(--cobalt); background: #f5f9ff; transform: scale(1.015); }
+    .drop-card.is-success { border-color: var(--green); background: #f0fbf6; }
+    .drop-card.is-error { border-color: var(--red); background: #fdf3f2; }
+    .icon { width: 42px; height: 42px; flex: 0 0 42px; display: grid; place-items: center; border-radius: 11px; background: #e8f1ff; color: var(--cobalt); }
+    .icon svg { width: 23px; height: 23px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .is-success .icon { background: #dff5ec; color: var(--green); }
+    .is-error .icon { background: #fbdfdc; color: var(--red); }
+    .copy { min-width: 0; flex: 1; }
+    .copy strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 750; line-height: 1.35; }
+    .copy span { display: -webkit-box; margin-top: 3px; overflow: hidden; color: var(--muted); font-size: 10.5px; line-height: 1.5; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  </style>
+</head>
+<body>
+  <div class="drop-card" id="dropCard" role="button" tabindex="0" aria-label="拖入文件发送">
+    <div class="icon" aria-hidden="true">
+      <svg viewBox="0 0 24 24"><path d="M12 16V4m0 0L7.5 8.5M12 4l4.5 4.5"/><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+    </div>
+    <div class="copy">
+      <strong id="dropTitle">拖入文件发送</strong>
+      <span id="dropDetail">松手即可加入发送队列</span>
+    </div>
+  </div>
+  <script>
+    const invoke = window.__TAURI__?.core?.invoke;
+    const listen = window.__TAURI__?.event?.listen;
+    const card = document.getElementById('dropCard');
+    const title = document.getElementById('dropTitle');
+    const detail = document.getElementById('dropDetail');
+    let busy = false;
+    function paint(state, heading, text) {
+      card.classList.remove('is-hover', 'is-success', 'is-error');
+      if (state) card.classList.add(state);
+      title.textContent = heading;
+      detail.textContent = text;
+    }
+    async function refreshState() {
+      if (!invoke || busy) return;
+      try {
+        const info = await invoke('drop_popup_state');
+        if (busy) return;
+        if (info?.connected) {
+          paint('', `拖入文件发送到 ${info.peerName || '另一台电脑'}`, '松手即可发送 · 文件会在粘贴/传输时按需读取');
+        } else {
+          paint('', '拖入文件发送', '当前未连接设备 · 点击打开 DeskFlow Drop 连接');
+        }
+      } catch {}
+    }
+    function dropPaths(payload) {
+      return Array.isArray(payload?.paths) ? payload.paths.filter((item) => typeof item === 'string' && item) : [];
+    }
+    if (listen) {
+      listen('tauri://drag-enter', () => { if (!busy) card.classList.add('is-hover'); refreshState(); });
+      listen('tauri://drag-over', () => { if (!busy) card.classList.add('is-hover'); });
+      listen('tauri://drag-leave', () => { if (!busy) card.classList.remove('is-hover'); });
+      listen('tauri://drag-drop', async (event) => {
+        const paths = dropPaths(event?.payload);
+        card.classList.remove('is-hover');
+        if (!paths.length || busy) return;
+        busy = true;
+        paint('', '正在加入发送队列…', '请稍候');
+        try {
+          const count = await invoke('files_send', { paths });
+          paint('is-success', `已加入发送队列（${count} 个文件）`, '传输会在后台继续 · 点击打开主界面');
+        } catch (error) {
+          const message = String(error?.message || error || '无法发送');
+          paint('is-error', '发送失败', `${message} · 点击打开主界面`);
+        } finally {
+          busy = false;
+        }
+      });
+    }
+    card.addEventListener('click', () => {
+      if (busy) return;
+      invoke?.('drop_popup_open_main').catch(() => {});
+    });
+    refreshState();
+  </script>
+</body>
+</html>

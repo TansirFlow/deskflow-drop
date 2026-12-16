@@ -12,7 +12,8 @@ Tauri 2 + Rust 实现，前端复用 Electron 版的 HTML/CSS/JS，`ui/bridge.js
   - `history.rs` / `alerts.rs` / `notifier.rs`：7 天分钟级历史、阈值告警、系统通知/Webhook/SMTP
   - `web_monitor.rs`：局域网只读 Web 面板（静态资源内嵌）
   - `updater.rs`：GitHub Release 检查、代理、下载与校验（只识别 `rust-v*` 标签）
-  - `main.rs`：窗口、托盘、单实例、命令注册
+  - `drop_popup.rs`：macOS/Windows 全局文件拖拽检测，在托盘附近弹出临时接收窗并接收拖入文件
+  - `main.rs`：窗口、托盘、单实例、命令注册、接收完成通知与点击打开主界面
 - `ui/`：Web 前端（来自 `electron/renderer`，加 `bridge.js` 与 Tauri 拖入事件）
 - `web/`：Web 面板静态资源（编译时嵌入 `web_monitor.rs`）
 - `src-tauri/icons/`：打包图标与托盘图标
@@ -33,10 +34,10 @@ npm run build        # tauri build：生成 .app 与 DMG
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-产物示例（0.2.2，macOS arm64）：
+产物示例（0.2.3，macOS arm64）：
 
 - `src-tauri/target/release/bundle/macos/DeskFlow Drop.app`（约 22 MB）
-- `src-tauri/target/release/bundle/dmg/DeskFlow Drop_0.2.2_aarch64.dmg`（约 3 MB）
+- `src-tauri/target/release/bundle/dmg/DeskFlow Drop_0.2.3_aarch64.dmg`（约 3 MB）
 
 ## 已迁移
 
@@ -45,6 +46,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - SSH 监控（汇总 CPU/内存/磁盘/温度/GPU/功率/GPU 进程）、CPU 详情与按需详情流、内存条详情、转发规则 CRUD/启停/快速转发（端口自动 +1 探测）
 - 设备发现、配对（双向）、文件收发、队列/取消/进度、中文文件名、SHA-256 校验、接收目录选择与打开
 - 跨电脑文件复制粘贴（Windows / macOS 双端均可作为源和接收端）：复制文件/文件夹只发送清单，另一台电脑粘贴时再按需流式拉取内容；支持多文件、嵌套目录与中文文件名
+- 拖拽悬浮窗：macOS/Windows 上从访达/资源管理器拖动文件时，在托盘/菜单栏图标附近弹出接收窗，松手即加入发送队列；接收文件完成后弹出系统通知，点击通知打开应用
 - 历史记录（分钟聚合、7 天、JSON 持久化）、告警引擎与系统通知/Webhook/SMTP
 - 局域网 Web 只读面板（与 Electron 版同一套页面）
 - 更新检查/下载/校验/代理、托盘（显示/退出）、关闭与最小化到托盘、单实例、Dock 显隐

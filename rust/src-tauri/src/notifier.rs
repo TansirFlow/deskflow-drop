@@ -30,6 +30,34 @@ fn send_system(app: &AppHandle, settings: &AlertSettings, title: &str, body: &st
     }
 }
 
+pub fn notify_file_received(app: &AppHandle, filename: &str, size: u64) {
+    let body = format!("已收到 {filename}（{}）\n点击打开 DeskFlow Drop", format_size(size));
+    if let Err(error) = app
+        .notification()
+        .builder()
+        .title("文件接收完成")
+        .body(body)
+        .show()
+    {
+        eprintln!("接收通知发送失败：{error}");
+    }
+}
+
+fn format_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["B", "KB", "MB", "GB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.2} {}", UNITS[unit])
+    }
+}
+
 async fn send_webhook(settings: &AlertSettings, event: &AlertEvent, message: &str) -> Value {
     let channel = &settings.channels.webhook;
     if !channel.enabled || channel.url.is_empty() {

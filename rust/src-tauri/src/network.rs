@@ -1200,6 +1200,7 @@ async fn upload_handler(State(network): State<NetworkService>, headers: HeaderMa
             transfer.transferred = transferred;
             transfer.saved_path = Some(saved_text.clone());
         });
+        crate::notifier::notify_file_received(&network.app, &filename, transferred);
         return json_response(
             StatusCode::OK,
             json!({
