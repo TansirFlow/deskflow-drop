@@ -1,6 +1,6 @@
 [package]
 name = "deskflow-drop"
-version = "0.2.3"
+version = "0.2.4"
 description = "DeskFlow Drop - Tauri rewrite"
 edition = "2021"
 rust-version = "1.92"

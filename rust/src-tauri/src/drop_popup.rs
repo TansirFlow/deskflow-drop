@@ -11,9 +11,10 @@ pub fn start(app: AppHandle) {
     tauri::async_runtime::spawn(async move {
         let mut shown = false;
         let mut hide_at: Option<Instant> = None;
+        let mut detector = DragDetector::new();
         loop {
             tokio::time::sleep(POLL_INTERVAL).await;
-            let active = drag_active();
+            let active = detector.poll();
             if active {
                 hide_at = None;
                 if !shown {
@@ -101,29 +102,67 @@ fn show_popup(app: &AppHandle) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn drag_active() -> bool {
-    use objc2_app_kit::{NSEvent, NSPasteboard, NSPasteboardNameDrag};
-    if (NSEvent::pressedMouseButtons() & 1) == 0 {
-        return false;
+struct DragDetector {
+    #[cfg(target_os = "macos")]
+    idle_change: Option<isize>,
+}
+
+impl DragDetector {
+    fn new() -> Self {
+        Self {
+            #[cfg(target_os = "macos")]
+            idle_change: None,
+        }
     }
-    let name = unsafe { NSPasteboardNameDrag };
-    let pasteboard = NSPasteboard::pasteboardWithName(name);
-    let Some(types) = pasteboard.types() else {
-        return false;
-    };
-    types.iter().any(|kind| {
-        let name = kind.to_string();
-        name == "public.file-url"
-            || name == "NSFilenamesPboardType"
-            || name == "com.apple.pasteboard.promised-file-url"
-            || name == "com.apple.pasteboard.promised-file-content-type"
-            || name == "NSFilesPromisePboardType"
-    })
+
+    #[cfg(target_os = "macos")]
+    fn poll(&mut self) -> bool {
+        use objc2_app_kit::{NSEvent, NSPasteboard, NSPasteboardNameDrag};
+        let pressed = (NSEvent::pressedMouseButtons() & 1) != 0;
+        let name = unsafe { NSPasteboardNameDrag };
+        let pasteboard = NSPasteboard::pasteboardWithName(name);
+        let change = pasteboard.changeCount();
+        if !pressed {
+            self.idle_change = Some(change);
+            return false;
+        }
+        let Some(idle_change) = self.idle_change else {
+            self.idle_change = Some(change);
+            return false;
+        };
+        if change == idle_change {
+            return false;
+        }
+        let Some(types) = pasteboard.types() else {
+            return false;
+        };
+        types.iter().any(|kind| is_file_drag_type(&kind.to_string()))
+    }
+
+    #[cfg(target_os = "windows")]
+    fn poll(&mut self) -> bool {
+        windows_drag_active()
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    fn poll(&mut self) -> bool {
+        false
+    }
+}
+
+fn is_file_drag_type(name: &str) -> bool {
+    matches!(
+        name,
+        "public.file-url"
+            | "NSFilenamesPboardType"
+            | "com.apple.pasteboard.promised-file-url"
+            | "com.apple.pasteboard.promised-file-content-type"
+            | "NSFilesPromisePboardType"
+    )
 }
 
 #[cfg(target_os = "windows")]
-fn drag_active() -> bool {
+fn windows_drag_active() -> bool {
     use windows::core::{w, PCWSTR};
     use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsWindowVisible};
     unsafe {
@@ -134,7 +173,15 @@ fn drag_active() -> bool {
     }
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn drag_active() -> bool {
-    false
+#[cfg(test)]
+mod tests {
+    use super::is_file_drag_type;
+
+    #[test]
+    fn recognizes_file_drag_types_only() {
+        assert!(is_file_drag_type("public.file-url"));
+        assert!(is_file_drag_type("NSFilenamesPboardType"));
+        assert!(!is_file_drag_type("public.utf8-plain-text"));
+        assert!(!is_file_drag_type("public.html"));
+    }
 }

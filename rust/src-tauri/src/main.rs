@@ -769,7 +769,10 @@ fn main() {
         .expect("error while building DeskFlow Drop");
     app.run(|app_handle, event| match event {
         tauri::RunEvent::ExitRequested { api, code, .. } => {
-            if code.is_none() && HIDING_TO_TRAY.swap(false, Ordering::SeqCst) {
+            let hiding = HIDING_TO_TRAY.swap(false, Ordering::SeqCst);
+            if code.is_none()
+                && (hiding || app_handle.get_webview_window("main").is_none())
+            {
                 api.prevent_exit();
             }
         }
