@@ -153,7 +153,7 @@ b, strong { font-weight: 750; }
 .gpu-value { font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 .gpu-process-list { display: flex; flex-direction: column; gap: 6px; max-height: 48vh; overflow-y: auto; }
-.gpu-process { display: grid; grid-template-columns: 64px 112px 80px minmax(0, 1fr); gap: 12px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafb; font-size: 10.5px; }
+.gpu-process { display: grid; grid-template-columns: 64px 112px 80px 80px minmax(0, 1fr); gap: 12px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafb; font-size: 10.5px; }
 .gpu-process-head { padding: 0 10px 2px; border: 0; background: none; color: var(--muted); font-size: 9px; font-weight: 700; }
 .gpu-process-name { min-width: 0; }
 .gpu-process-name strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 10.5px; }

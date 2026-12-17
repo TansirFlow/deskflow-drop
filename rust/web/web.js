@@ -341,7 +341,7 @@ function openGpu(gpu) {
     els.gpuProcessList.append(el('div', 'empty-note', '没有正在使用该显卡的进程'));
   } else {
     const head = el('div', 'gpu-process gpu-process-head');
-    for (const text of ['PID', '账户', '显存', '进程 / 目录']) head.append(el('span', '', text));
+    for (const text of ['PID', '账户', '显存', '计算核心', '进程 / 目录']) head.append(el('span', '', text));
     els.gpuProcessList.append(head);
     for (const process of processes) {
       const name = el('div', 'gpu-process-name');
@@ -354,6 +354,7 @@ function openGpu(gpu) {
         el('span', '', String(process.pid ?? '—')),
         el('span', '', process.user || '—'),
         el('span', '', formatBytes(process.memoryBytes || 0)),
+        el('span', '', Number.isFinite(process.smUtilization) ? `${Math.round(process.smUtilization)}%` : '—'),
         name
       );
       els.gpuProcessList.append(row);

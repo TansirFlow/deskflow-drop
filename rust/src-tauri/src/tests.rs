@@ -59,6 +59,8 @@ fn parse_stat_and_metrics_block_with_power() {
         "DFD_TEMP acpitz|42000",
         "DFD_GPU 0, GPU-a, 60, 1000, 24000, 55, 150.5, 350, NVIDIA GeForce RTX 3090",
         "DFD_PROC 4242\tGPU-a\t1000\tpython train.py\troot\t/home/alice/robot\tpython train.py --gpu 0",
+        "DFD_PROCSM 4242\t0\t78.5",
+        "DFD_PROCSM 4242\t1\t-",
         "DFD_PS 6001 root 85.5 12.5 python train.py --gpu 0",
         "DFD_DISK /dev/sda1\text4\t1000000\t450000\t550000\t45%\t/",
         "DFD_DISK tmpfs\ttmpfs\t1000\t10\t990\t1%\t/run",
@@ -77,6 +79,7 @@ fn parse_stat_and_metrics_block_with_power() {
     assert_eq!(metrics.gpus[0].power_draw_w, Some(150.5));
     assert_eq!(metrics.gpus[0].power_limit_w, Some(350.0));
     assert_eq!(metrics.processes[0].gpu_index, Some(0));
+    assert_eq!(metrics.processes[0].sm_utilization, Some(78.5));
     assert_eq!(metrics.top_processes[0].pid, 6001);
     let previous = cpu.expect("cpu sample");
 
@@ -203,6 +206,21 @@ fn validates_hosts_forwards_and_scripts() {
     assert!(script.contains("sleep 5"));
 }
 
+#[cfg(unix)]
+#[test]
+fn monitor_script_has_valid_shell_syntax() {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    let script = build_monitor_script(1);
+    let mut child = Command::new("sh")
+        .arg("-n")
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("spawn sh -n");
+    child.stdin.as_mut().unwrap().write_all(script.as_bytes()).unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
 #[test]
 fn alerts_trigger_after_duration_once_per_episode() {
     let mut settings = AlertSettings::default();
@@ -308,6 +326,9 @@ fn temp_theme_normalizes_invalid_values() {
 fn parses_cpu_model_and_physical_disks() {
     assert!(build_monitor_script(5).contains("DFD_CPUMODEL"));
     assert!(build_monitor_script(5).contains("lsblk -b -d -n -P"));
+    let monitor = build_monitor_script(5);
+    assert!(monitor.contains("pmon -i \"$gpu_index\" -c 1 -s um"));
+    assert!(monitor.contains("DFD_PROCSM"));
     assert!(build_detail_monitor_script(5).contains("DFD_CPUMODEL"));
     let block: Vec<String> = [
         "DFD_BEGIN 1700000000",

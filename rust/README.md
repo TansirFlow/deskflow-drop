@@ -34,16 +34,16 @@ npm run build        # tauri build：生成 .app 与 DMG
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-产物示例（0.2.4，macOS arm64）：
+产物示例（0.2.5，macOS arm64）：
 
 - `src-tauri/target/release/bundle/macos/DeskFlow Drop.app`（约 22 MB）
-- `src-tauri/target/release/bundle/dmg/DeskFlow Drop_0.2.4_aarch64.dmg`（约 3 MB）
+- `src-tauri/target/release/bundle/dmg/DeskFlow Drop_0.2.5_aarch64.dmg`（约 3 MB）
 
 ## 已迁移
 
 - 配置存储、记事本、温度配色、每行显卡数量、告警设置与测试通知
 - SSH 主机增删改/排序/导入导出、私钥选择、测试连接、自动连接
-- SSH 监控（汇总 CPU/内存/磁盘/温度/GPU/功率/GPU 进程）、CPU 详情与按需详情流、内存条详情、转发规则 CRUD/启停/快速转发（端口自动 +1 探测）
+- SSH 监控（汇总 CPU/内存/磁盘/温度/GPU/功率/GPU 进程及进程 SM 占用）、CPU 详情与按需详情流、内存条详情、转发规则 CRUD/启停/快速转发（端口自动 +1 探测）
 - 设备发现、配对（双向）、文件收发、队列/取消/进度、中文文件名、SHA-256 校验、接收目录选择与打开
 - 跨电脑文件复制粘贴（Windows / macOS 双端均可作为源和接收端）：复制文件/文件夹只发送清单，另一台电脑粘贴时再按需流式拉取内容；支持多文件、嵌套目录与中文文件名
 - 拖拽悬浮窗：macOS/Windows 上从访达/资源管理器拖动文件时，在托盘/菜单栏图标附近弹出接收窗，松手即加入发送队列；接收文件完成后弹出系统通知，点击通知打开应用

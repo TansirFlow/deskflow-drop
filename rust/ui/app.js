@@ -1788,9 +1788,10 @@ function renderGpuProcesses() {
   }
   const header = document.createElement('div');
   header.className = 'gpu-process-head';
-  for (const text of ['PID', '账户', '显存', '进程 / 目录']) {
+  for (const text of ['PID', '账户', '显存', '计算核心', '进程 / 目录']) {
     const cell = document.createElement('span');
     cell.textContent = text;
+    if (text === '计算核心') cell.title = '该进程的 GPU 计算单元（SM）占用率，— 表示当前无法采样';
     header.append(cell);
   }
   els.gpuProcessList.append(header);
@@ -1805,6 +1806,10 @@ function renderGpuProcesses() {
     if (account.title) user.title = account.title;
     const memory = document.createElement('span');
     memory.textContent = formatBytes(proc.memoryBytes || 0);
+    const sm = document.createElement('span');
+    sm.className = 'gpu-process-sm';
+    sm.textContent = Number.isFinite(proc.smUtilization) ? `${Math.round(proc.smUtilization)}%` : '—';
+    sm.title = '该进程的 GPU 计算单元（SM）占用率，— 表示当前无法采样';
     const detail = document.createElement('div');
     detail.className = 'gpu-process-name';
     const name = document.createElement('strong');
@@ -1814,7 +1819,7 @@ function renderGpuProcesses() {
     cwd.textContent = proc.cwd || '（目录不可见）';
     cwd.title = proc.cwd || '';
     detail.append(name, cwd);
-    row.append(pid, user, memory, detail);
+    row.append(pid, user, memory, sm, detail);
     els.gpuProcessList.append(row);
   }
 }

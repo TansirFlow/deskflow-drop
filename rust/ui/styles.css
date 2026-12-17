@@ -444,7 +444,8 @@ body.is-sorting-ssh-host, body.is-sorting-ssh-host * { cursor: grabbing !importa
 .gpu-process-modal { padding: 26px; width: min(760px, calc(100vw - 40px)); }
 .gpu-process-meta { margin: 0 0 12px; color: var(--muted); font-size: 10.5px; }
 .gpu-process-table { display: flex; flex-direction: column; gap: 6px; max-height: 52vh; overflow-y: auto; }
-.gpu-process-head, .gpu-process-row { display: grid; grid-template-columns: 64px 128px 86px minmax(0, 1fr); gap: 12px; align-items: start; }
+.gpu-process-head, .gpu-process-row { display: grid; grid-template-columns: 64px 128px 86px 86px minmax(0, 1fr); gap: 12px; align-items: start; }
+.gpu-process-sm { color: var(--ink); font-variant-numeric: tabular-nums; font-weight: 650; }
 .gpu-process-head { padding: 0 10px 2px; color: var(--muted); font-size: 9.5px; font-weight: 700; }
 .gpu-process-row { padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: #f8fafb; font-size: 10.5px; }
 .gpu-process-row code { color: var(--ink); font-family: "SFMono-Regular", Consolas, monospace; font-size: 10px; }

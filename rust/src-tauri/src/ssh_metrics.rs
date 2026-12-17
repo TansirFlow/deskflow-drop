@@ -91,6 +91,8 @@ pub struct GpuProcess {
     pub cwd: String,
     pub cmd: String,
     pub gpu_index: Option<i32>,
+    #[serde(default)]
+    pub sm_utilization: Option<f64>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -189,6 +191,13 @@ pub fn normalize_refresh_interval(value: u32) -> u32 {
 pub fn build_monitor_script(interval_seconds: u32) -> String {
     let seconds = normalize_refresh_interval(interval_seconds.max(1));
     [
+        "nvsmi_bounded() {",
+        "  if command -v timeout >/dev/null 2>&1; then",
+        "    timeout 3 nvidia-smi \"$@\"",
+        "  else",
+        "    nvidia-smi \"$@\"",
+        "  fi",
+        "}",
         "while :; do",
         "  printf 'DFD_BEGIN %s\\n' \"$(date +%s)\"",
         "  printf 'DFD_SYS %s|%s|%s\\n' \"$(uname -s)\" \"$(hostname)\" \"$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)\"",
@@ -206,19 +215,23 @@ pub fn build_monitor_script(interval_seconds: u32) -> String {
         "    printf 'DFD_TEMP %s|%s\\n' \"$(cat \"$zone/type\" 2>/dev/null)\" \"$(cat \"$zone/temp\" 2>/dev/null)\"",
         "  done",
         "  if command -v nvidia-smi >/dev/null 2>&1; then",
-        "    if command -v timeout >/dev/null 2>&1; then",
-        "      timeout 3 nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,name --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
-        "    else",
-        "      nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,name --format=csv,noheader,nounits 2>/dev/null | sed 's/^/DFD_GPU /'",
+        "    gpu_list=$(nvsmi_bounded --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,name --format=csv,noheader,nounits 2>/dev/null)",
+        "    printf '%s\\n' \"$gpu_list\" | sed '/^$/d; s/^/DFD_GPU /'",
+        "    proc_list=$(nvsmi_bounded --query-compute-apps=pid,gpu_uuid,used_memory,process_name --format=csv,noheader,nounits 2>/dev/null)",
+        "    if [ -n \"$proc_list\" ]; then",
+        "      printf '%s\\n' \"$proc_list\" | while IFS=, read -r pid uuid mem name; do",
+        "        pid=$(echo \"$pid\" | tr -d ' ')",
+        "        [ -n \"$pid\" ] || continue",
+        "        user=$(ps -o user= -p \"$pid\" 2>/dev/null)",
+        "        cwd=$(readlink \"/proc/$pid/cwd\" 2>/dev/null)",
+        "        cmd=$(tr '\\0' ' ' < \"/proc/$pid/cmdline\" 2>/dev/null | cut -c1-240)",
+        "        printf 'DFD_PROC %s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$pid\" \"$(echo \"$uuid\" | tr -d ' ')\" \"$(echo \"$mem\" | tr -d ' ')\" \"$(echo \"$name\" | tr '\\t' ' ')\" \"$(echo \"$user\" | tr '\\t' ' ')\" \"$(echo \"$cwd\" | tr '\\t' ' ')\" \"$(echo \"$cmd\" | tr '\\t' ' ')\"",
+        "      done",
+        "      printf '%s\\n' \"$gpu_list\" | cut -d, -f1 | tr -d ' ' | while read -r gpu_index; do",
+        "        [ -n \"$gpu_index\" ] || continue",
+        "        nvsmi_bounded pmon -i \"$gpu_index\" -c 1 -s um 2>/dev/null | awk '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ && $3 == \"C\" && $4 ~ /^[0-9]+([.][0-9]+)?$/ { printf \"DFD_PROCSM %s\\t%s\\t%s\\n\", $2, $1, $4 }'",
+        "      done",
         "    fi",
-        "    nvidia-smi --query-compute-apps=pid,gpu_uuid,used_memory,process_name --format=csv,noheader,nounits 2>/dev/null | while IFS=, read -r pid uuid mem name; do",
-        "      pid=$(echo \"$pid\" | tr -d ' ')",
-        "      [ -n \"$pid\" ] || continue",
-        "      user=$(ps -o user= -p \"$pid\" 2>/dev/null)",
-        "      cwd=$(readlink \"/proc/$pid/cwd\" 2>/dev/null)",
-        "      cmd=$(tr '\\0' ' ' < \"/proc/$pid/cmdline\" 2>/dev/null | cut -c1-240)",
-        "      printf 'DFD_PROC %s\\t%s\\t%s\\t%s\\t%s\\t%s\\t%s\\n' \"$pid\" \"$(echo \"$uuid\" | tr -d ' ')\" \"$(echo \"$mem\" | tr -d ' ')\" \"$(echo \"$name\" | tr '\\t' ' ')\" \"$(echo \"$user\" | tr '\\t' ' ')\" \"$(echo \"$cwd\" | tr '\\t' ' ')\" \"$(echo \"$cmd\" | tr '\\t' ' ')\"",
-        "    done",
         "  fi",
         "  echo DFD_END",
         &format!("  sleep {seconds}"),
@@ -855,6 +868,7 @@ pub fn parse_metrics_block(lines: &[String], previous: Option<&CpuSnapshot>) -> 
     let mut core_topology: HashMap<u32, (Option<i32>, Option<i32>)> = HashMap::new();
     let mut mem_lines: Vec<String> = Vec::new();
     let mut temps: Vec<(String, f64)> = Vec::new();
+    let mut process_sm: HashMap<(i32, u32), f64> = HashMap::new();
     let previous_cores = previous.map(|snapshot| &snapshot.cores);
 
     for line in lines {
@@ -975,7 +989,21 @@ pub fn parse_metrics_block(lines: &[String], previous: Option<&CpuSnapshot>) -> 
                         cwd: fields[5].to_string(),
                         cmd: fields.get(6).copied().unwrap_or("").to_string(),
                         gpu_index: None,
+                        sm_utilization: None,
                     });
+                }
+            }
+        } else if let Some(rest) = line.strip_prefix("DFD_PROCSM ") {
+            let fields: Vec<&str> = rest.split('\t').map(str::trim).collect();
+            if fields.len() >= 3 {
+                if let (Ok(pid), Ok(gpu_index), Ok(sm)) = (
+                    fields[0].parse::<u32>(),
+                    fields[1].parse::<i32>(),
+                    fields[2].parse::<f64>(),
+                ) {
+                    if sm.is_finite() {
+                        process_sm.insert((gpu_index, pid), sm.clamp(0.0, 100.0));
+                    }
                 }
             }
         }
@@ -1012,6 +1040,9 @@ pub fn parse_metrics_block(lines: &[String], previous: Option<&CpuSnapshot>) -> 
             .collect();
         for process in &mut result.processes {
             process.gpu_index = index_by_uuid.get(&process.uuid).copied();
+            if let Some(gpu_index) = process.gpu_index {
+                process.sm_utilization = process_sm.get(&(gpu_index, process.pid)).copied();
+            }
         }
     }
 
